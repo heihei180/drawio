@@ -93,6 +93,14 @@ CloudClient.prototype.request = function(method, url, body, success, error, cont
 					// Keep default message
 				}
 
+				// Not logged in: go to the login page and come back afterwards
+				if (xhr.status == 401 && window.location.pathname.indexOf('login.html') < 0)
+				{
+					var target = window.location.pathname + window.location.search + window.location.hash;
+					window.location.href = 'login.html?redirect=' + encodeURIComponent(target);
+					return;
+				}
+
 				if (error != null)
 				{
 					error(err);

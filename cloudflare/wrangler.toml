@@ -1,0 +1,19 @@
+name = "drawio-cloud"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "drawio"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Serve the draw.io webapp (src/main/webapp of this repo) as static assets.
+# The worker handles /api/* and "/" (redirect to home.html); everything else
+# is passed through to env.ASSETS.fetch.
+[assets]
+directory = "../src/main/webapp"
+binding = "ASSETS"
+run_worker_first = true
+# Serve /home.html and /index.html as-is (no redirect to clean URLs)
+html_handling = "none"

@@ -1,0 +1,301 @@
+# 部署与开发指南（Cloudflare Workers + D1 版）
+
+本分支（`dev_cf`）把 draw.io 的存储后端做成了 **Cloudflare Worker + D1**，并让**同一个 Worker 同时托管整个前端静态资源**，所以只需要部署一个 Worker，页面和 API 同源，无需 Nginx，也无需单独的服务器。
+
+```
+浏览器
+  └── https://<worker>.<子域>.workers.dev
+        ├── /home.html、/login.html、/index.html、/js/*  →  Worker 静态资源（../src/main/webapp）
+        └── /api/*                                        →  Worker（D1 数据库，登录鉴权）
+```
+
+代码位置（相对仓库根目录）：
+
+| 路径 | 说明 |
+|---|---|
+| `cloudflare/src/worker.js` | Worker 入口：`/api/*` 路由 + 鉴权 + 静态资源兜底 + `/` 跳转到 `/home.html` |
+| `cloudflare/migrations/001_init.sql` | `diagram` 表（文件元数据 + XML + 缩略图） |
+| `cloudflare/migrations/002_users.sql` | `users`、`sessions` 表 + 默认管理员账号 |
+| `cloudflare/scripts/hash-password.js` | 生成密码哈希（修改/新增用户用） |
+| `cloudflare/wrangler.toml` | Worker 配置（D1 绑定、静态资源目录、路由行为） |
+| `src/main/webapp/home.html` + `js/home/*` | ProcessOn 风格文件列表首页（含退出登录） |
+| `src/main/webapp/login.html` + `js/home/login.js` | 登录页 |
+| `src/main/webapp/js/diagramly/CloudClient.js`、`CloudFile.js` | draw.io 存储通道（`#N<id>`，401 时跳登录页） |
+| `.github/workflows/deploy-cloudflare.yml` | GitHub Actions 自动部署（可选） |
+
+## 默认账号
+
+| 用户名 | 密码 |
+|---|---|
+| `admin` | `admin123456` |
+
+由 `migrations/002_users.sql` 写入（密码以 PBKDF2-SHA256 哈希存储）。**部署后请立即修改密码**（见下文「修改密码」）。
+
+---
+
+## 一、本地开发调试
+
+前置：Node.js 18+（推荐 22），`cloudflare/` 目录下已安装 wrangler（未安装时先 `npm install`）。
+
+```powershell
+cd d:\code\github\drawio\cloudflare
+
+npm install                  # 首次
+npm run db:migrate:local     # 初始化本地 D1（001 + 002）
+npm run dev                  # http://127.0.0.1:8787
+```
+
+浏览器打开 `http://127.0.0.1:8787/` → 自动跳到登录页 → 用 `admin / admin123456` 登录 → 进入文件列表首页。
+
+- 本地 D1 数据保存在 `cloudflare/.wrangler/state/`（已 gitignore），删掉该目录再跑 `db:migrate:local` 即可重置。
+- 修改 `worker.js` 后 wrangler dev 会自动热重载；修改前端 `js/home/*` 刷新即可。
+- 如果修改了 `src/main/webapp/js/diagramly/*` 源码，需要重新打包 `app.min.js`（见下文「前端打包」），或者临时给编辑器 URL 加 `&dev=1`。
+
+---
+
+## 二、首次部署（手动）
+
+以下命令都在 `d:\code\github\drawio\cloudflare` 目录执行。
+
+### 1. 登录 Cloudflare
+
+```powershell
+npx wrangler login
+```
+
+终端会打印一条 `https://dash.cloudflare.com/oauth2/auth?...` 链接并尝试打开默认浏览器。如果打开的是 Chrome，把链接**复制到 Edge 打开**即可。授权成功后终端会有成功提示。验证：
+
+```powershell
+npx wrangler whoami
+```
+
+### 2. 创建 D1 数据库
+
+```powershell
+npx wrangler d1 create drawio
+```
+
+把输出里的 `database_id` 填到 `cloudflare/wrangler.toml`，替换掉 `REPLACE_WITH_D1_DATABASE_ID`：
+
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "drawio"
+database_id = "这里填你拿到的 id"
+```
+
+> `database_id` 不是密钥，可以提交进 git（CI 自动部署需要它）。
+
+### 3. 建表 + 创建默认用户
+
+```powershell
+npm run db:migrate:remote
+```
+
+等价于依次执行：
+
+```powershell
+npx wrangler d1 execute drawio --remote --file=./migrations/001_init.sql
+npx wrangler d1 execute drawio --remote --file=./migrations/002_users.sql
+```
+
+> 如果之前部署过旧版（已执行过 001），只需补执行 002。SQL 都是幂等的（`IF NOT EXISTS` / `INSERT OR IGNORE`），重复执行无副作用。
+
+确认表和默认用户已存在：
+
+```powershell
+npx wrangler d1 execute drawio --remote --command="SELECT username, role FROM users"
+```
+
+应看到 `admin`。
+
+### 4. 部署 Worker（同时上传前端静态资源）
+
+```powershell
+npx wrangler deploy
+```
+
+首次会打包上传 `src/worker.js` + `../src/main/webapp` 全部静态资源（约 3300 个文件 / 144MB，需要一两分钟）。成功后输出访问地址：
+
+```
+https://drawio-cloud.<你的子域>.workers.dev
+```
+
+### 5. 验证
+
+1. 打开 `https://<地址>/` → 跳转到 `/login.html`（未登录）
+2. 用 `admin / admin123456` 登录 → 进入 `/home.html` 文件列表
+3. 点「+ 新建图表」→ 进入编辑器 `index.html?cloud=1&splash=0&home=0#N<id>`
+4. 画一个图形，等 1~2 秒自动保存（Network 里能看到 `PUT /api/files/<id>`），刷新后内容仍在
+5. 返回首页（浏览器后退）能看到该文件；右上角显示用户名和「退出登录」
+6. `https://<地址>/api/health` 返回 `{"ok":true,"db":"up"}`
+7. 未登录直接访问编辑器链接会被重定向到登录页，登录后自动回到原文件
+
+排查：`npx wrangler tail` 实时看 Worker 日志；`npx wrangler d1 execute drawio --remote --command="SELECT id,name,version,owner_id FROM diagram"` 看数据。
+
+---
+
+## 三、账号管理
+
+### 修改密码
+
+1. 生成新密码哈希：
+
+```powershell
+cd d:\code\github\drawio\cloudflare
+node scripts/hash-password.js "你的新密码"
+```
+
+输出一行：`pbkdf2_sha256$100000$<盐>$<哈希>`。
+
+2. 新建一个临时 SQL 文件（例如 `update-password.sql`），内容如下（把哈希原样粘贴进去）：
+
+```sql
+UPDATE users SET password_hash='pbkdf2_sha256$100000$粘贴生成的整段', updated_at='2026-01-01T00:00:00.000Z' WHERE username='admin';
+```
+
+3. 执行并删除临时文件：
+
+```powershell
+npx wrangler d1 execute drawio --remote --file=./update-password.sql
+Remove-Item .\update-password.sql
+```
+
+> 不建议直接在 PowerShell 命令行的 `--command` 里拼接含 `$` 的哈希，PowerShell 会做变量展开导致字符串被破坏。
+
+### 新增用户
+
+用同样的方式生成哈希，然后执行：
+
+```sql
+INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+VALUES (
+  '随便一个 UUID（如 11111111-1111-4111-8111-111111111111）',
+  '用户名',
+  'pbkdf2_sha256$100000$...',
+  'user',
+  '2026-01-01T00:00:00.000Z',
+  '2026-01-01T00:00:00.000Z'
+);
+```
+
+每个用户只能看到/修改自己创建的图表（按 `owner_id` 隔离）。
+
+### 登录机制简述
+
+- 登录成功后 Worker 签发随机 session token，写入 HttpOnly Cookie `drawio_session`（SameSite=Lax，HTTPS 下带 Secure，有效期 30 天），D1 `sessions` 表只保存 token 的 SHA-256。
+- `/api/files*` 全部要求登录，未登录返回 401；前端首页和编辑器（`CloudClient.js`）收到 401 会跳到 `/login.html?redirect=<原地址>`，登录后跳回。
+- 退登录：`POST /api/auth/logout`，删除 session 并清除 Cookie。
+
+---
+
+## 四、日常更新
+
+| 改动内容 | 操作 |
+|---|---|
+| 只改后端 `cloudflare/src/worker.js` | `cd cloudflare` → `npx wrangler deploy` |
+| 改前端 `js/home/*`、`home.html`、`login.html` | 直接 `npx wrangler deploy`（静态资源随 deploy 上传） |
+| 改 `js/diagramly/*` 源码（含 `CloudClient.js`、`CloudFile.js`、`App.js` 等） | 先重新打包 `app.min.js`，再 `npx wrangler deploy` |
+| 加/改表结构 | 新增 `cloudflare/migrations/00X_xxx.sql`，执行 `npx wrangler d1 execute drawio --remote --file=./migrations/00X_xxx.sql` |
+
+### 前端打包（改 `js/diagramly` 源码后执行）
+
+```powershell
+$env:ANT_OPTS = '-Dfile.encoding=UTF-8'
+& 'D:\soft\apache\apache-ant-1.10.18\bin\ant.bat' -f D:\code\github\drawio\etc\build\build.xml app
+```
+
+产物：`src/main/webapp/js/app.min.js`（以及 `extensions.min.js`、`orgchart.min.js`、`viewer*.min.js`）。需要 JDK 8 + Ant。
+
+---
+
+## 五、自动部署（GitHub Actions 或 Cloudflare Workers Builds）
+
+**可以实现**，两种方式任选其一。代码里已经准备好 GitHub Actions 工作流，选 Actions 时基本开箱即用。
+
+### 前提
+
+把本仓库推送到你自己的 GitHub fork（`origin` 目前指向官方 `jgraph/drawio`，需要另加一个自己的 remote），并把 `dev_cf` 分支推上去。`cloudflare/wrangler.toml` 里已填好真实的 `database_id` 并提交。
+
+### 方式 A：GitHub Actions（已提供 `.github/workflows/deploy-cloudflare.yml`）
+
+工作流行为：推送到 `dev_cf` 且改动涉及 `cloudflare/**` 或 `src/main/webapp/**` 时自动执行（也支持在 Actions 页面手动 `workflow_dispatch`）：
+
+1. `npm ci` 安装 wrangler
+2. 幂等执行 `001`、`002` 两个 SQL（补表/补默认用户）
+3. `npx wrangler deploy` 部署 Worker + 静态资源
+
+需要配置两个仓库 Secret（GitHub 仓库 → Settings → Secrets and variables → Actions → New repository secret）：
+
+| Secret | 获取方式 |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | Cloudflare Dashboard → My Profile → API Tokens → Create Token：用 **Edit Cloudflare Workers** 模板；确认权限包含 `Workers Scripts:Edit`、`D1:Edit`、`Account Settings:Read`（缺 D1 可自建自定义 Token 勾选） |
+| `CLOUDFLARE_ACCOUNT_ID` | 运行 `npx wrangler whoami` 输出里的 Account ID，或 Dashboard URL 中的 32 位字符 |
+
+配置完随便改一下 `cloudflare/` 下文件提交推送，或在 Actions 里手动 Run workflow 验证。
+
+> 注意：GitHub Actions 跑在前端产物之上——如果改了 `js/diagramly/*` 源码，必须先在本地 `ant app` 重新打包并提交 `app.min.js`，否则 Actions 部署的是旧包（工作流里不做 Ant 打包，因为要装 JDK + Ant 较慢）。
+
+### 方式 B：Cloudflare Workers Builds（Cloudflare 自动感知 git 提交）
+
+Cloudflare Dashboard → Workers & Pages → Create → Workers →「Connect to Git」→ 选择你的 GitHub 仓库和分支 `dev_cf`：
+
+- Root directory：`cloudflare`
+- Build command：`npm ci`
+- Deploy command：`npx wrangler deploy`（默认）
+
+保存后，每次推送到 `dev_cf` Cloudflare 自动构建并部署；需要首次先在本地执行过 `d1 create` + `db:migrate:remote` 并提交 `database_id`。如果希望它顺带补表，可把 Build command 改成：
+
+```
+npm ci && npx wrangler d1 execute drawio --remote --file=./migrations/001_init.sql && npx wrangler d1 execute drawio --remote --file=./migrations/002_users.sql
+```
+
+（Cloudflare 构建环境已自动注入 Wrangler 认证，不需要额外 Token。）
+
+---
+
+## 六、自定义域名与访问加固
+
+- 绑定域名：Cloudflare Dashboard → Workers & Pages → `drawio-cloud` → Settings → Domains & Routes → Add custom domain（域名需托管在 Cloudflare）。
+- 额外访问保护：Zero Trust（Cloudflare Access）可给 Worker 或自定义域名加邮箱/一次性验证码策略（免费版 50 人内）。
+- 部署在 `*.workers.dev` 时建议尽快改掉默认密码。
+- 免费额度提示：D1 免费版每天有限额的读/写行数，个人使用足够；超大 XML（MB 级）可能受 D1 单行/参数大小限制，以后可把内容放 R2、D1 只存元数据。
+
+---
+
+## 七、API 一览（全部为同源 JSON）
+
+| 方法 & 路径 | 说明 | 是否需登录 |
+|---|---|---|
+| `GET /api/health` | `{ok:true, db:'up'}` | 否 |
+| `POST /api/auth/login` | `{username, password}` → 设置 Cookie `drawio_session` | 否 |
+| `POST /api/auth/logout` | 退出并清除 Cookie | 否 |
+| `GET /api/auth/me` | 当前登录用户 `{user}`；未登录 401 | 是 |
+| `GET /api/files?q=&trash=1&page=&pageSize=` | 文件列表（按当前用户隔离） | 是 |
+| `POST /api/files` | 新建 `{name?, xml?}` → `{id, version, ...}` | 是 |
+| `GET /api/files/:id` | 获取 `{id, name, xml, version, ...}` | 是 |
+| `PUT /api/files/:id` | 保存 `{xml, version, name?, overwrite?}`；版本不符返回 409 | 是 |
+| `PATCH /api/files/:id` | 重命名/移动 `{name?, folderId?}` | 是 |
+| `DELETE /api/files/:id` | 软删到回收站；`?hard=1` 彻底删除 | 是 |
+| `POST /api/files/:id/restore` | 从回收站恢复 | 是 |
+| `PUT /api/files/:id/thumbnail` | 上传缩略图（原始图片 body） | 是 |
+| `GET /api/files/:id/thumbnail` | 读取缩略图 | 是 |
+
+---
+
+## 八、故障排查
+
+| 现象 | 原因与处理 |
+|---|---|
+| 打开网址 500 / `no such table` | 远程 D1 没建表：执行 `npm run db:migrate:remote` |
+| 登录提示「用户名或密码错误」 | 默认账号 `admin / admin123456` 没写入：执行 `002_users.sql` 并检查 `SELECT username FROM users` |
+| 首页跳登录后死循环 | 确认 Cookie 没被拦截（使用 HTTPS 或 localhost；跨域嵌入/三方 Cookie 拦截会影响 Cookie 发送） |
+| `wrangler deploy` 报未登录 | 重新 `npx wrangler login`；CI 里检查 secrets |
+| 旧版数据登录后看不到 | 旧数据 `owner_id` 为空：`UPDATE diagram SET owner_id='c9fe3b23-1abe-4cda-966d-7e140be92626' WHERE owner_id IS NULL;`（把归属给 admin） |
+| 部署后页面还是旧代码 | 确认 `app.min.js` 已重新打包并提交，或清浏览器缓存后硬刷新 |
+
+---
+
+## 九、MySQL 版在哪里
+
+MySQL 版后端在本地 `d:/code/github/drawio-server`（Express + mysql2），对应分支 `dev_guoqiang261229`（已提交：`Add MySQL cloud storage channel...`）。`dev_cf` 分支从它切出，包含同样的前端通道 + 新增的登录页，后端换成了 Cloudflare 版；两边互不影响，想回到 MySQL 版直接切回 `dev_guoqiang261229`。

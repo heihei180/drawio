@@ -9,6 +9,7 @@
 	var API = '/api/files';
 	var VIEW_TITLES = {all: '全部文档', recent: '最近编辑', trash: '回收站'};
 	var state = {view: 'all', q: '', loading: false, requestId: 0};
+	var redirecting = false;
 
 	var grid = document.getElementById('grid');
 	var empty = document.getElementById('empty');
@@ -21,6 +22,8 @@
 	var modalBody = document.getElementById('modal-body');
 	var modalConfirm = document.getElementById('modal-confirm');
 	var modalCancel = document.getElementById('modal-cancel');
+	var userNameEl = document.getElementById('user-name');
+	var btnLogout = document.getElementById('btn-logout');
 
 	var modalSubmit = null;
 	var searchTimer = null;
@@ -43,6 +46,10 @@
 			{
 				if (!resp.ok)
 				{
+					if (resp.status === 401)
+					{
+						redirectToLogin();
+					}
 					var err = new Error((data && data.message) || ('请求失败 (' + resp.status + ')'));
 					err.status = resp.status;
 					throw err;
@@ -156,6 +163,14 @@
 		// Uses the bundled app.min.js built by `ant -f etc/build/build.xml app`.
 		// Append &dev=1 to load the unminified sources instead.
 		return 'index.html?cloud=1&splash=0&home=0#N' + encodeURIComponent(id);
+	}
+
+	function redirectToLogin()
+	{
+		if (redirecting) return;
+		redirecting = true;
+		var target = window.location.pathname + window.location.search + window.location.hash;
+		window.location.href = 'login.html?redirect=' + encodeURIComponent(target);
 	}
 
 	function openFile(id)
@@ -504,5 +519,48 @@
 	document.getElementById('btn-new').addEventListener('click', createFile);
 	document.getElementById('btn-empty-new').addEventListener('click', createFile);
 
-	loadList();
+	btnLogout.addEventListener('click', function()
+	{
+		fetch('/api/auth/logout', {method: 'POST', credentials: 'same-origin'})
+			.catch(function() {})
+			.then(function()
+			{
+				window.location.href = 'login.html';
+			});
+	});
+
+	function initAuth()
+	{
+		fetch('/api/auth/me', {credentials: 'same-origin'}).then(function(resp)
+		{
+			if (resp.status === 401)
+			{
+				redirectToLogin();
+				return;
+			}
+			if (!resp.ok)
+			{
+				throw new Error('无法验证登录状态，请刷新重试');
+			}
+
+			return resp.json().then(function(data)
+			{
+				if (data && data.user)
+				{
+					userNameEl.textContent = data.user.username;
+					loadList();
+				}
+			});
+		}).catch(function(err)
+		{
+			if (redirecting) return;
+			grid.innerHTML = '';
+			grid.hidden = true;
+			empty.hidden = false;
+			emptyText.textContent = '加载失败：' + err.message;
+			document.getElementById('btn-empty-new').hidden = true;
+		});
+	}
+
+	initAuth();
 })();
