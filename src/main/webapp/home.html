@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>我的图表</title>
+	<link rel="stylesheet" href="js/home/home.css">
+</head>
+<body>
+	<header class="topbar">
+		<div class="brand">
+			<div class="brand-logo" aria-hidden="true">
+				<svg viewBox="0 0 32 32" width="28" height="28">
+					<rect x="2" y="2" width="28" height="28" rx="7" fill="#2563eb"/>
+					<rect x="8" y="8" width="7" height="7" rx="2" fill="#fff"/>
+					<rect x="17" y="8" width="7" height="7" rx="2" fill="#bfdbfe"/>
+					<rect x="8" y="17" width="7" height="7" rx="2" fill="#bfdbfe"/>
+					<rect x="17" y="17" width="7" height="7" rx="2" fill="#fff"/>
+				</svg>
+			</div>
+			<span class="brand-name">我的图表</span>
+		</div>
+		<div class="search-wrap">
+			<svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+				<circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/>
+				<line x1="16.5" y1="16.5" x2="21" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+			</svg>
+			<input id="search-input" class="search-input" type="search" placeholder="搜索图表名称…" autocomplete="off" spellcheck="false">
+		</div>
+		<button id="btn-new" class="btn btn-primary" type="button">+ 新建图表</button>
+	</header>
+
+	<div class="layout">
+		<aside class="sidebar">
+			<nav class="nav">
+				<button class="nav-item active" type="button" data-view="all">
+					<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2" fill="currentColor"/><rect x="13" y="3" width="8" height="8" rx="2" fill="currentColor" opacity="0.55"/><rect x="3" y="13" width="8" height="8" rx="2" fill="currentColor" opacity="0.55"/><rect x="13" y="13" width="8" height="8" rx="2" fill="currentColor"/></svg>
+					<span>全部文档</span>
+				</button>
+				<button class="nav-item" type="button" data-view="recent">
+					<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+					<span>最近编辑</span>
+				</button>
+				<button class="nav-item" type="button" data-view="trash">
+					<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+					<span>回收站</span>
+				</button>
+			</nav>
+			<div class="sidebar-footer">数据存储于 MySQL</div>
+		</aside>
+
+		<main class="main">
+			<div class="main-head">
+				<h1 id="view-title" class="view-title">全部文档</h1>
+				<span id="view-count" class="view-count"></span>
+			</div>
+			<div id="grid" class="grid" aria-live="polite"></div>
+			<div id="empty" class="empty" hidden>
+				<div class="empty-art" aria-hidden="true">
+					<svg viewBox="0 0 120 90" width="120" height="90">
+						<rect x="10" y="14" width="100" height="62" rx="8" fill="#eef2ff"/>
+						<rect x="26" y="30" width="28" height="18" rx="4" fill="#c7d2fe"/>
+						<rect x="66" y="30" width="28" height="18" rx="4" fill="#bfdbfe"/>
+						<path d="M40 48 L54 64 L94 34" fill="none" stroke="#2563eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+					</svg>
+				</div>
+				<div id="empty-text" class="empty-text">还没有图表</div>
+				<button id="btn-empty-new" class="btn btn-primary" type="button">+ 新建图表</button>
+			</div>
+		</main>
+	</div>
+
+	<div id="modal-mask" class="modal-mask" hidden>
+		<div class="modal" role="dialog" aria-modal="true">
+			<div id="modal-title" class="modal-title"></div>
+			<div id="modal-body" class="modal-body"></div>
+			<div class="modal-actions">
+				<button id="modal-cancel" class="btn btn-ghost" type="button">取消</button>
+				<button id="modal-confirm" class="btn btn-primary" type="button">确定</button>
+			</div>
+		</div>
+	</div>
+
+	<script src="js/home/home.js"></script>
+</body>
+</html>

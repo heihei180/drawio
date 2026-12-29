@@ -269,6 +269,11 @@ App.MODE_BROWSER = 'browser';
 App.MODE_TRELLO = 'trello';
 
 /**
+ * MySQL cloud Mode (see CloudClient.js)
+ */
+App.MODE_CLOUD = 'cloud';
+
+/**
  * Embed App Mode
  */
 App.MODE_EMBED = 'embed';
@@ -309,6 +314,8 @@ App.storages[App.MODE_DEVICE] = {title: 'device', logo: 'osa_drive-harddisk.png'
 	// Configurable (see Init.js)
 	get url() { return window.DRAWIO_APP_ICON_URL || 'https://get.draw.io/'; }};
 App.storages[App.MODE_BROWSER] = {title: 'browser', logo: 'osa_database.png'};
+App.storages[App.MODE_CLOUD] = {client: 'cloud', title: 'cloud', char: 'N',
+	logo: 'osa_database.png'};
 
 /**
  * OneDrive Client JS (file/folder picker). This is a slightly modified version to allow using accessTokens.
@@ -2894,6 +2901,22 @@ App.prototype.init = function()
 		if (window.console != null)
 		{
 			console.log('GitLabClient disabled: ' + e.message);
+		}
+	}
+
+	/**
+	 * Creates the MySQL cloud storage client (see CloudClient.js).
+	 */
+	try
+	{
+		this.cloud = (urlParams['cloud'] != '0' && (urlParams['embed'] != '1' ||
+				urlParams['cloud'] == '1')) ? new CloudClient(this) : null;
+	}
+	catch (e)
+	{
+		if (window.console != null)
+		{
+			console.log('CloudClient disabled: ' + e.message);
 		}
 	}
 
@@ -7915,6 +7938,10 @@ App.prototype.isModeEnabled = function(mode)
 	{
 		return this.m365 != null;
 	}
+	else if (mode == App.MODE_CLOUD)
+	{
+		return this.cloud != null;
+	}
 	else
 	{
 		return false;
@@ -10876,6 +10903,11 @@ App.prototype.getServiceForName = function(name)
  */
 App.prototype.getTitleForService = function(name)
 {
+	if (name == App.MODE_CLOUD)
+	{
+		return '\u6211\u7684\u4e91\u7aef';
+	}
+
 	var storage = (name != null) ? App.storages[name] : null;
 
 	if (storage != null)

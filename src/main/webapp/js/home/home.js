@@ -1,0 +1,508 @@
+/**
+ * Home page of the MySQL cloud storage: file list like ProcessOn.
+ * Talks to drawio-server REST API (/api/files).
+ */
+(function()
+{
+	'use strict';
+
+	var API = '/api/files';
+	var VIEW_TITLES = {all: '全部文档', recent: '最近编辑', trash: '回收站'};
+	var state = {view: 'all', q: '', loading: false, requestId: 0};
+
+	var grid = document.getElementById('grid');
+	var empty = document.getElementById('empty');
+	var emptyText = document.getElementById('empty-text');
+	var viewTitle = document.getElementById('view-title');
+	var viewCount = document.getElementById('view-count');
+	var searchInput = document.getElementById('search-input');
+	var modalMask = document.getElementById('modal-mask');
+	var modalTitle = document.getElementById('modal-title');
+	var modalBody = document.getElementById('modal-body');
+	var modalConfirm = document.getElementById('modal-confirm');
+	var modalCancel = document.getElementById('modal-cancel');
+
+	var modalSubmit = null;
+	var searchTimer = null;
+
+	/* ---------- API ---------- */
+
+	function apiRequest(method, url, body)
+	{
+		var options = {method: method, headers: {}, credentials: 'same-origin'};
+
+		if (body !== undefined)
+		{
+			options.headers['Content-Type'] = 'application/json';
+			options.body = JSON.stringify(body);
+		}
+
+		return fetch(url, options).then(function(resp)
+		{
+			return resp.json().catch(function() { return null; }).then(function(data)
+			{
+				if (!resp.ok)
+				{
+					var err = new Error((data && data.message) || ('请求失败 (' + resp.status + ')'));
+					err.status = resp.status;
+					throw err;
+				}
+				return data;
+			});
+		});
+	}
+
+	/* ---------- Helpers ---------- */
+
+	function formatTime(iso)
+	{
+		if (!iso) return '';
+		var d = new Date(iso);
+
+		if (isNaN(d.getTime())) return '';
+
+		var now = new Date();
+		var diff = (now.getTime() - d.getTime()) / 1000;
+
+		if (diff < 60) return '刚刚';
+		if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+		if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
+		if (diff < 86400 * 7) return Math.floor(diff / 86400) + ' 天前';
+
+		function pad(n) { return (n < 10 ? '0' : '') + n; }
+
+		return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+			' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+	}
+
+	function formatSize(bytes)
+	{
+		if (bytes == null) return '';
+		if (bytes < 1024) return bytes + ' B';
+		if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+		return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+	}
+
+	function hashCode(str)
+	{
+		var hash = 0;
+
+		for (var i = 0; i < str.length; i++)
+		{
+			hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+		}
+
+		return Math.abs(hash);
+	}
+
+	var PALETTES = [
+		['#eff6ff', '#bfdbfe', '#2563eb', '#93c5fd'],
+		['#f0fdf4', '#bbf7d0', '#16a34a', '#86efac'],
+		['#fef3c7', '#fde68a', '#d97706', '#fcd34d'],
+		['#faf5ff', '#e9d5ff', '#9333ea', '#d8b4fe'],
+		['#fff1f2', '#fecdd3', '#e11d48', '#fda4af'],
+		['#ecfeff', '#a5f3fc', '#0891b2', '#67e8f9']
+	];
+
+	function makePlaceholder(id)
+	{
+		var p = PALETTES[hashCode(String(id)) % PALETTES.length];
+		var wrap = document.createElement('div');
+		wrap.style.width = '100%';
+		wrap.style.height = '100%';
+		wrap.style.display = 'flex';
+		wrap.style.alignItems = 'center';
+		wrap.style.justifyContent = 'center';
+		wrap.style.background = 'linear-gradient(135deg, ' + p[0] + ' 0%, #ffffff 100%)';
+
+		// Static SVG markup only (no user data)
+		wrap.innerHTML =
+			'<svg viewBox="0 0 180 110" width="85%" height="85%" aria-hidden="true">' +
+				'<rect x="14" y="16" width="58" height="28" rx="6" fill="' + p[1] + '"/>' +
+				'<rect x="22" y="24" width="42" height="4" rx="2" fill="' + p[2] + '" opacity="0.7"/>' +
+				'<rect x="22" y="32" width="26" height="4" rx="2" fill="' + p[2] + '" opacity="0.35"/>' +
+				'<rect x="108" y="16" width="58" height="28" rx="6" fill="' + p[3] + '"/>' +
+				'<rect x="116" y="24" width="42" height="4" rx="2" fill="' + p[2] + '" opacity="0.7"/>' +
+				'<rect x="116" y="32" width="26" height="4" rx="2" fill="' + p[2] + '" opacity="0.35"/>' +
+				'<rect x="60" y="66" width="60" height="28" rx="6" fill="' + p[1] + '"/>' +
+				'<rect x="68" y="74" width="44" height="4" rx="2" fill="' + p[2] + '" opacity="0.7"/>' +
+				'<rect x="68" y="82" width="28" height="4" rx="2" fill="' + p[2] + '" opacity="0.35"/>' +
+				'<path d="M43 44 L43 55 L90 55 L90 66" fill="none" stroke="' + p[2] + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>' +
+				'<path d="M137 44 L137 55 L90 55" fill="none" stroke="' + p[2] + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>' +
+			'</svg>';
+
+		return wrap;
+	}
+
+	function iconSvg(kind)
+	{
+		if (kind === 'edit')
+		{
+			return '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 20h4l10-10-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13 6l4 4" stroke="currentColor" stroke-width="2"/></svg>';
+		}
+		if (kind === 'delete')
+		{
+			return '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+		}
+		if (kind === 'restore')
+		{
+			return '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2-5.3M4 5v4h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+		}
+		return '';
+	}
+
+	function editorUrl(id)
+	{
+		// Uses the bundled app.min.js built by `ant -f etc/build/build.xml app`.
+		// Append &dev=1 to load the unminified sources instead.
+		return 'index.html?cloud=1&splash=0&home=0#N' + encodeURIComponent(id);
+	}
+
+	function openFile(id)
+	{
+		window.location.href = editorUrl(id);
+	}
+
+	/* ---------- Modal ---------- */
+
+	function openModal(options)
+	{
+		modalTitle.textContent = options.title || '';
+		modalBody.innerHTML = '';
+
+		var input = null;
+
+		if (options.input)
+		{
+			input = document.createElement('input');
+			input.className = 'modal-input';
+			input.type = 'text';
+			input.maxLength = 255;
+			input.value = options.value || '';
+			input.placeholder = options.placeholder || '';
+			modalBody.appendChild(input);
+		}
+		else if (options.message)
+		{
+			modalBody.textContent = options.message;
+		}
+
+		modalConfirm.textContent = options.confirmText || '确定';
+		modalConfirm.className = 'btn ' + (options.danger ? 'btn-danger' : 'btn-primary');
+		modalSubmit = function()
+		{
+			var value = (input !== null) ? input.value.trim() : null;
+
+			if (options.input && value.length === 0)
+			{
+				input.focus();
+				return;
+			}
+
+			closeModal();
+			options.onConfirm(value);
+		};
+
+		modalMask.hidden = false;
+
+		if (input !== null)
+		{
+			input.focus();
+			input.select();
+		}
+	}
+
+	function closeModal()
+	{
+		modalMask.hidden = true;
+		modalSubmit = null;
+	}
+
+	modalConfirm.addEventListener('click', function()
+	{
+		if (modalSubmit) modalSubmit();
+	});
+	modalCancel.addEventListener('click', closeModal);
+	modalMask.addEventListener('click', function(e)
+	{
+		if (e.target === modalMask) closeModal();
+	});
+	document.addEventListener('keydown', function(e)
+	{
+		if (e.key === 'Escape' && !modalMask.hidden)
+		{
+			closeModal();
+		}
+		else if (e.key === 'Enter' && !modalMask.hidden && modalSubmit &&
+			document.activeElement && document.activeElement.tagName === 'INPUT')
+		{
+			modalSubmit();
+		}
+	});
+
+	/* ---------- Actions ---------- */
+
+	function createFile()
+	{
+		apiRequest('POST', API, {name: '未命名图表'}).then(function(meta)
+		{
+			openFile(meta.id);
+		}).catch(function(err)
+		{
+			alert('新建失败：' + err.message);
+		});
+	}
+
+	function renameFile(item)
+	{
+		openModal({
+			title: '重命名',
+			input: true,
+			value: item.name,
+			placeholder: '图表名称',
+			confirmText: '保存',
+			onConfirm: function(name)
+			{
+				if (name === item.name) return;
+
+				apiRequest('PATCH', API + '/' + encodeURIComponent(item.id), {name: name})
+					.then(function() { loadList(); })
+					.catch(function(err) { alert('重命名失败：' + err.message); });
+			}
+		});
+	}
+
+	function deleteFile(item)
+	{
+		openModal({
+			title: '删除图表',
+			message: '确定将“' + item.name + '”移到回收站吗？',
+			confirmText: '删除',
+			danger: true,
+			onConfirm: function()
+			{
+				apiRequest('DELETE', API + '/' + encodeURIComponent(item.id))
+					.then(function() { loadList(); })
+					.catch(function(err) { alert('删除失败：' + err.message); });
+			}
+		});
+	}
+
+	function restoreFile(item)
+	{
+		apiRequest('POST', API + '/' + encodeURIComponent(item.id) + '/restore')
+			.then(function() { loadList(); })
+			.catch(function(err) { alert('恢复失败：' + err.message); });
+	}
+
+	function hardDeleteFile(item)
+	{
+		openModal({
+			title: '彻底删除',
+			message: '“' + item.name + '”将被彻底删除且无法恢复，确定继续吗？',
+			confirmText: '彻底删除',
+			danger: true,
+			onConfirm: function()
+			{
+				apiRequest('DELETE', API + '/' + encodeURIComponent(item.id) + '?hard=1')
+					.then(function() { loadList(); })
+					.catch(function(err) { alert('删除失败：' + err.message); });
+			}
+		});
+	}
+
+	/* ---------- Rendering ---------- */
+
+	function renderCard(item)
+	{
+		var card = document.createElement('div');
+		card.className = 'card';
+
+		var thumb = document.createElement('button');
+		thumb.type = 'button';
+		thumb.className = 'card-thumb';
+		thumb.title = item.name;
+
+		if (item.hasThumbnail)
+		{
+			var img = document.createElement('img');
+			img.src = API + '/' + encodeURIComponent(item.id) + '/thumbnail?t=' + Date.now();
+			img.alt = item.name;
+			img.onerror = function()
+			{
+				img.parentNode.replaceChild(makePlaceholder(item.id), img);
+			};
+			thumb.appendChild(img);
+		}
+		else
+		{
+			thumb.appendChild(makePlaceholder(item.id));
+		}
+
+		if (state.view !== 'trash')
+		{
+			thumb.addEventListener('click', function() { openFile(item.id); });
+		}
+
+		var info = document.createElement('div');
+		info.className = 'card-info';
+
+		var nameRow = document.createElement('div');
+		nameRow.className = 'card-name-row';
+
+		var nameEl = document.createElement('button');
+		nameEl.type = 'button';
+		nameEl.className = 'card-name';
+		nameEl.textContent = item.name;
+		nameEl.title = item.name;
+
+		if (state.view !== 'trash')
+		{
+			nameEl.addEventListener('click', function() { openFile(item.id); });
+		}
+
+		var actions = document.createElement('div');
+		actions.className = 'card-actions';
+
+		function addIconButton(kind, title, handler, danger)
+		{
+			var btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'icon-btn' + (danger ? ' danger' : '');
+			btn.title = title;
+			btn.setAttribute('aria-label', title);
+			btn.innerHTML = iconSvg(kind);
+			btn.addEventListener('click', function(e)
+			{
+				e.stopPropagation();
+				handler();
+			});
+			actions.appendChild(btn);
+		}
+
+		if (state.view === 'trash')
+		{
+			addIconButton('restore', '恢复', function() { restoreFile(item); }, false);
+			addIconButton('delete', '彻底删除', function() { hardDeleteFile(item); }, true);
+		}
+		else
+		{
+			addIconButton('edit', '重命名', function() { renameFile(item); }, false);
+			addIconButton('delete', '删除', function() { deleteFile(item); }, true);
+		}
+
+		nameRow.appendChild(nameEl);
+		nameRow.appendChild(actions);
+		info.appendChild(nameRow);
+
+		var meta = document.createElement('div');
+		meta.className = 'card-meta';
+		meta.textContent = '更新于 ' + formatTime(item.updatedAt) +
+			(item.size != null ? ' · ' + formatSize(item.size) : '');
+		info.appendChild(meta);
+
+		card.appendChild(thumb);
+		card.appendChild(info);
+
+		return card;
+	}
+
+	function renderList(items)
+	{
+		grid.innerHTML = '';
+		grid.className = 'grid';
+
+		var isEmpty = items.length === 0;
+		empty.hidden = !isEmpty;
+		grid.hidden = isEmpty;
+
+		if (isEmpty)
+		{
+			emptyText.textContent = (state.q.length > 0) ? '没有找到匹配的图表' :
+				(state.view === 'trash' ? '回收站是空的' : '还没有图表，点击下方按钮创建第一个吧');
+			document.getElementById('btn-empty-new').hidden = (state.q.length > 0 || state.view === 'trash');
+		}
+		else
+		{
+			items.forEach(function(item) { grid.appendChild(renderCard(item)); });
+		}
+	}
+
+	/* ---------- Data loading ---------- */
+
+	function loadList()
+	{
+		var requestId = ++state.requestId;
+		var params = [];
+
+		if (state.view === 'trash')
+		{
+			params.push('trash=1');
+		}
+		if (state.q.length > 0)
+		{
+			params.push('q=' + encodeURIComponent(state.q));
+		}
+		if (state.view === 'recent')
+		{
+			params.push('pageSize=12');
+		}
+
+		var url = API + (params.length > 0 ? '?' + params.join('&') : '');
+
+		grid.innerHTML = '<div class="loading">加载中…</div>';
+		grid.hidden = false;
+		empty.hidden = true;
+
+		apiRequest('GET', url).then(function(data)
+		{
+			if (requestId !== state.requestId) return;
+
+			state.items = data.items || [];
+			renderList(state.items);
+
+			viewTitle.textContent = VIEW_TITLES[state.view] || '全部文档';
+			viewCount.textContent = (data.total != null) ? '共 ' + data.total + ' 个' : '';
+		}).catch(function(err)
+		{
+			if (requestId !== state.requestId) return;
+
+			grid.innerHTML = '';
+			grid.hidden = true;
+			empty.hidden = false;
+			emptyText.textContent = '加载失败：' + err.message;
+			document.getElementById('btn-empty-new').hidden = true;
+			viewCount.textContent = '';
+		});
+	}
+
+	/* ---------- Events ---------- */
+
+	document.querySelectorAll('.nav-item').forEach(function(btn)
+	{
+		btn.addEventListener('click', function()
+		{
+			document.querySelectorAll('.nav-item').forEach(function(other)
+			{
+				other.classList.toggle('active', other === btn);
+			});
+			state.view = btn.getAttribute('data-view');
+			loadList();
+		});
+	});
+
+	searchInput.addEventListener('input', function()
+	{
+		clearTimeout(searchTimer);
+		searchTimer = setTimeout(function()
+		{
+			state.q = searchInput.value.trim();
+			loadList();
+		}, 250);
+	});
+
+	document.getElementById('btn-new').addEventListener('click', createFile);
+	document.getElementById('btn-empty-new').addEventListener('click', createFile);
+
+	loadList();
+})();
