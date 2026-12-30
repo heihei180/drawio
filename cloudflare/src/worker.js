@@ -219,6 +219,12 @@ async function verifyPassword(password, stored) {
 	}
 }
 
+async function hashPassword(password) {
+	const saltHex = randomHex(16);
+	const derived = await pbkdf2(password, hexToBytes(saltHex), PBKDF2_ITERATIONS);
+	return PBKDF2_PREFIX + '$' + PBKDF2_ITERATIONS + '$' + saltHex + '$' + bytesToHex(derived);
+}
+
 function getCookie(request, name) {
 	const header = request.headers.get('cookie') || '';
 	const pairs = header.split(';');
@@ -253,7 +259,7 @@ async function getCurrentUser(request, env) {
 
 	const tokenHash = await sha256Hex(token);
 	const row = await env.DB.prepare(
-		'SELECT s.user_id, s.expires_at, u.username, u.role ' +
+		'SELECT s.user_id, s.expires_at, u.username, u.role, u.disabled ' +
 		'FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
 	).bind(tokenHash).first();
 
@@ -261,12 +267,12 @@ async function getCurrentUser(request, env) {
 		return null;
 	}
 
-	if (new Date(row.expires_at).getTime() <= Date.now()) {
+	if (new Date(row.expires_at).getTime() <= Date.now() || row.disabled) {
 		await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
 		return null;
 	}
 
-	return { id: row.user_id, username: row.username, role: row.role };
+	return { id: row.user_id, username: row.username, role: row.role, tokenHash: tokenHash };
 }
 
 /* ---------- auth handlers ---------- */
@@ -280,12 +286,15 @@ async function login(request, env, url) {
 		throw new HttpError(400, 'bad_request', '请输入用户名和密码');
 	}
 
-	const row = await env.DB.prepare('SELECT id, username, password_hash, role FROM users WHERE username = ?')
+	const row = await env.DB.prepare('SELECT id, username, password_hash, role, disabled FROM users WHERE username = ?')
 		.bind(username).first();
 	const ok = (row != null) ? await verifyPassword(password, row.password_hash) : false;
 
 	if (!ok) {
 		throw new HttpError(401, 'invalid_credentials', '用户名或密码错误');
+	}
+	if (row.disabled) {
+		throw new HttpError(403, 'account_disabled', '账号已被禁用，请联系管理员');
 	}
 
 	const token = randomHex(32);
@@ -323,6 +332,191 @@ async function me(request, env) {
 	}
 
 	return json({ user: { id: user.id, username: user.username, role: user.role } });
+}
+
+async function changePassword(request, env, user) {
+	const body = await readJson(request);
+	const oldPassword = (typeof body.oldPassword === 'string') ? body.oldPassword : '';
+	const newPassword = validatePassword(body.newPassword);
+
+	if (oldPassword.length === 0) {
+		throw new HttpError(400, 'bad_request', '请输入原密码');
+	}
+
+	const row = await env.DB.prepare('SELECT password_hash FROM users WHERE id = ?').bind(user.id).first();
+
+	if (!row || !(await verifyPassword(oldPassword, row.password_hash))) {
+		throw new HttpError(400, 'invalid_old_password', '原密码不正确');
+	}
+
+	const newHash = await hashPassword(newPassword);
+	await env.DB.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+		.bind(newHash, new Date().toISOString(), user.id).run();
+	// Log out other sessions, keep the current one
+	await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?')
+		.bind(user.id, user.tokenHash).run();
+
+	return json({ ok: true });
+}
+
+/* ---------- user management (admin only) ---------- */
+
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_PASSWORD_LENGTH = 128;
+
+function requireAdmin(user) {
+	if (!user || user.role !== 'admin') {
+		throw new HttpError(403, 'forbidden', '需要管理员权限');
+	}
+}
+
+function validateUsername(name) {
+	const username = (typeof name === 'string') ? name.trim() : '';
+
+	if (username.length < 2 || username.length > 32 || /\s/.test(username)) {
+		throw new HttpError(400, 'invalid_username', '用户名需为 2-32 位且不含空白字符');
+	}
+
+	return username;
+}
+
+function validatePassword(password) {
+	if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
+		throw new HttpError(400, 'weak_password', '密码至少需要 ' + MIN_PASSWORD_LENGTH + ' 位');
+	}
+	if (password.length > MAX_PASSWORD_LENGTH) {
+		throw new HttpError(400, 'bad_request', '密码过长');
+	}
+
+	return password;
+}
+
+function userMeta(row) {
+	return {
+		id: row.id,
+		username: row.username,
+		role: row.role,
+		disabled: !!row.disabled,
+		createdAt: row.created_at,
+		updatedAt: row.updated_at
+	};
+}
+
+async function countEnabledAdmins(env) {
+	const row = await env.DB.prepare("SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND disabled = 0").first();
+	return Number(row ? row.total : 0);
+}
+
+async function listUsers(env, actor) {
+	requireAdmin(actor);
+	const list = await env.DB.prepare(
+		'SELECT id, username, role, disabled, created_at, updated_at FROM users ORDER BY created_at ASC'
+	).all();
+
+	return json({ users: (list.results || []).map(userMeta) });
+}
+
+async function createUser(request, env, actor) {
+	requireAdmin(actor);
+	const body = await readJson(request);
+	const username = validateUsername(body.username);
+	const password = validatePassword(body.password);
+	const role = (body.role === 'admin') ? 'admin' : 'user';
+
+	const exists = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
+
+	if (exists) {
+		throw new HttpError(409, 'username_exists', '用户名已存在');
+	}
+
+	const id = crypto.randomUUID();
+	const now = new Date().toISOString();
+	const hash = await hashPassword(password);
+
+	await env.DB.prepare(
+		'INSERT INTO users (id, username, password_hash, role, disabled, created_at, updated_at) ' +
+		'VALUES (?, ?, ?, ?, 0, ?, ?)'
+	).bind(id, username, hash, role, now, now).run();
+
+	const row = await env.DB.prepare(
+		'SELECT id, username, role, disabled, created_at, updated_at FROM users WHERE id = ?'
+	).bind(id).first();
+
+	return json({ user: userMeta(row) }, 201);
+}
+
+async function updateUser(request, env, id, actor) {
+	requireAdmin(actor);
+	const body = await readJson(request);
+	const target = await env.DB.prepare(
+		'SELECT id, username, role, disabled, created_at, updated_at FROM users WHERE id = ?'
+	).bind(id).first();
+
+	if (!target) {
+		throw new HttpError(404, 'not_found', '用户不存在');
+	}
+
+	const sets = [];
+	const params = [];
+	let disableTarget = false;
+	let resetPassword = false;
+
+	if (body.disabled !== undefined) {
+		const disabled = body.disabled === true;
+
+		if (disabled && target.id === actor.id) {
+			throw new HttpError(400, 'cannot_disable_self', '不能禁用自己的账号');
+		}
+		if (disabled && !target.disabled && target.role === 'admin' && (await countEnabledAdmins(env)) <= 1) {
+			throw new HttpError(400, 'last_admin', '至少保留一个可用的管理员');
+		}
+
+		sets.push('disabled = ?');
+		params.push(disabled ? 1 : 0);
+		disableTarget = disabled;
+	}
+
+	if (body.role !== undefined) {
+		if (body.role !== 'admin' && body.role !== 'user') {
+			throw new HttpError(400, 'bad_request', '无效的角色');
+		}
+		if (target.id === actor.id && body.role !== target.role) {
+			throw new HttpError(400, 'cannot_change_own_role', '不能修改自己的角色');
+		}
+		if (target.role === 'admin' && body.role !== 'admin' && !target.disabled && (await countEnabledAdmins(env)) <= 1) {
+			throw new HttpError(400, 'last_admin', '至少保留一个可用的管理员');
+		}
+
+		sets.push('role = ?');
+		params.push(body.role);
+	}
+
+	if (body.password !== undefined) {
+		const password = validatePassword(body.password);
+		sets.push('password_hash = ?');
+		params.push(await hashPassword(password));
+		resetPassword = true;
+	}
+
+	if (sets.length === 0) {
+		throw new HttpError(400, 'bad_request', '没有需要更新的字段');
+	}
+
+	sets.push('updated_at = ?');
+	params.push(new Date().toISOString());
+
+	await env.DB.prepare('UPDATE users SET ' + sets.join(', ') + ' WHERE id = ?').bind(...params, id).run();
+
+	if (disableTarget || resetPassword) {
+		// Force logout after disabling or resetting the password
+		await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+	}
+
+	const updated = await env.DB.prepare(
+		'SELECT id, username, role, disabled, created_at, updated_at FROM users WHERE id = ?'
+	).bind(id).first();
+
+	return json({ user: userMeta(updated) });
 }
 
 /* ---------- file handlers (all scoped to the logged-in user) ---------- */
@@ -620,6 +814,42 @@ async function handleApi(request, env, url) {
 		if (parts[2] === 'me') {
 			if (method === 'GET') {
 				return me(request, env);
+			}
+			throw new HttpError(405, 'method_not_allowed', '不支持的请求方法');
+		}
+		if (parts[2] === 'change-password') {
+			if (method === 'POST') {
+				const actor = await getCurrentUser(request, env);
+				if (!actor) {
+					throw new HttpError(401, 'unauthorized', '请先登录');
+				}
+				return changePassword(request, env, actor);
+			}
+			throw new HttpError(405, 'method_not_allowed', '不支持的请求方法');
+		}
+		throw new HttpError(404, 'not_found', '接口不存在');
+	}
+
+	if (parts.length >= 2 && parts[1] === 'users') {
+		const actor = await getCurrentUser(request, env);
+
+		if (!actor) {
+			throw new HttpError(401, 'unauthorized', '请先登录');
+		}
+		requireAdmin(actor);
+
+		if (parts.length === 2) {
+			if (method === 'GET') {
+				return listUsers(env, actor);
+			}
+			if (method === 'POST') {
+				return createUser(request, env, actor);
+			}
+			throw new HttpError(405, 'method_not_allowed', '不支持的请求方法');
+		}
+		if (parts.length === 3) {
+			if (method === 'PATCH') {
+				return updateUser(request, env, decodeURIComponent(parts[2]), actor);
 			}
 			throw new HttpError(405, 'method_not_allowed', '不支持的请求方法');
 		}

@@ -8,7 +8,7 @@
 
 	var API = '/api/files';
 	var VIEW_TITLES = {all: '全部文档', recent: '最近编辑', trash: '回收站'};
-	var state = {view: 'all', q: '', loading: false, requestId: 0};
+	var state = {view: 'all', q: '', loading: false, requestId: 0, user: null};
 	var redirecting = false;
 
 	var grid = document.getElementById('grid');
@@ -24,6 +24,9 @@
 	var modalCancel = document.getElementById('modal-cancel');
 	var userNameEl = document.getElementById('user-name');
 	var btnLogout = document.getElementById('btn-logout');
+	var btnUsers = document.getElementById('btn-users');
+	var btnPassword = document.getElementById('btn-password');
+	var modalBox = modalMask.querySelector('.modal');
 
 	var modalSubmit = null;
 	var searchTimer = null;
@@ -184,10 +187,17 @@
 	{
 		modalTitle.textContent = options.title || '';
 		modalBody.innerHTML = '';
+		modalBox.classList.toggle('wide', !!options.wide);
 
 		var input = null;
+		var buildSubmit = null;
 
-		if (options.input)
+		if (options.build)
+		{
+			buildSubmit = options.onConfirm || null;
+			options.build(modalBody);
+		}
+		else if (options.input)
 		{
 			input = document.createElement('input');
 			input.className = 'modal-input';
@@ -204,8 +214,23 @@
 
 		modalConfirm.textContent = options.confirmText || '确定';
 		modalConfirm.className = 'btn ' + (options.danger ? 'btn-danger' : 'btn-primary');
+		modalConfirm.hidden = !!options.hideConfirm;
+		modalCancel.hidden = !!options.hideCancel;
 		modalSubmit = function()
 		{
+			if (options.build)
+			{
+				if (buildSubmit)
+				{
+					buildSubmit();
+				}
+				else
+				{
+					closeModal();
+				}
+				return;
+			}
+
 			var value = (input !== null) ? input.value.trim() : null;
 
 			if (options.input && value.length === 0)
@@ -230,6 +255,7 @@
 	function closeModal()
 	{
 		modalMask.hidden = true;
+		modalBox.classList.remove('wide');
 		modalSubmit = null;
 	}
 
@@ -249,11 +275,234 @@
 			closeModal();
 		}
 		else if (e.key === 'Enter' && !modalMask.hidden && modalSubmit &&
-			document.activeElement && document.activeElement.tagName === 'INPUT')
+			document.activeElement && document.activeElement.tagName === 'INPUT' &&
+			modalBody.querySelectorAll('input, select').length === 1)
 		{
 			modalSubmit();
 		}
 	});
+
+	/* ---------- Account ---------- */
+
+	function openChangePassword()
+	{
+		var oldInput, newInput, confirmInput;
+
+		openModal({
+			title: '修改密码',
+			confirmText: '保存',
+			build: function(body)
+			{
+				function addField(label, type)
+				{
+					var wrap = document.createElement('label');
+					wrap.className = 'modal-field';
+					var span = document.createElement('span');
+					span.textContent = label;
+					var input = document.createElement('input');
+					input.type = type;
+					input.autocomplete = 'off';
+					wrap.appendChild(span);
+					wrap.appendChild(input);
+					body.appendChild(wrap);
+					return input;
+				}
+
+				oldInput = addField('原密码', 'password');
+				newInput = addField('新密码（至少 6 位）', 'password');
+				confirmInput = addField('确认新密码', 'password');
+				oldInput.focus();
+			},
+			onConfirm: function()
+			{
+				if (newInput.value.length < 6)
+				{
+					alert('新密码至少需要 6 位');
+					return;
+				}
+				if (newInput.value !== confirmInput.value)
+				{
+					alert('两次输入的新密码不一致');
+					return;
+				}
+
+				apiRequest('POST', '/api/auth/change-password', {
+					oldPassword: oldInput.value,
+					newPassword: newInput.value
+				}).then(function()
+				{
+					closeModal();
+					alert('密码已修改');
+				}).catch(function(err)
+				{
+					alert('修改失败：' + err.message);
+				});
+			}
+		});
+	}
+
+	function openUserAdmin()
+	{
+		var listEl;
+
+		function reloadUsers()
+		{
+			apiRequest('GET', '/api/users').then(function(data)
+			{
+				renderUsers(data.users || []);
+			}).catch(function(err)
+			{
+				listEl.textContent = '加载用户失败：' + err.message;
+			});
+		}
+
+		function renderUsers(users)
+		{
+			listEl.innerHTML = '';
+
+			if (users.length === 0)
+			{
+				listEl.textContent = '暂无用户';
+				return;
+			}
+
+			users.forEach(function(item)
+			{
+				var row = document.createElement('div');
+				row.className = 'user-row' + (item.disabled ? ' disabled' : '');
+
+				var name = document.createElement('span');
+				name.className = 'user-row-name';
+				name.textContent = item.username;
+				row.appendChild(name);
+
+				var meta = document.createElement('span');
+				meta.className = 'user-row-meta';
+
+				var roleBadge = document.createElement('span');
+				roleBadge.className = 'badge ' + ((item.role === 'admin') ? 'badge-admin' : 'badge-user');
+				roleBadge.textContent = (item.role === 'admin') ? '管理员' : '普通用户';
+				meta.appendChild(roleBadge);
+
+				var statusBadge = document.createElement('span');
+				statusBadge.className = 'badge ' + (item.disabled ? 'badge-disabled' : 'badge-enabled');
+				statusBadge.textContent = item.disabled ? '已禁用' : '正常';
+				meta.appendChild(statusBadge);
+
+				var isSelf = (state.user != null && state.user.id === item.id);
+
+				var pwdBtn = document.createElement('button');
+				pwdBtn.type = 'button';
+				pwdBtn.className = 'btn btn-ghost';
+				pwdBtn.textContent = '重置密码';
+				pwdBtn.addEventListener('click', function()
+				{
+					var pwd = window.prompt('为用户「' + item.username + '」设置新密码（至少 6 位）：');
+					if (pwd === null) return;
+					if (pwd.length < 6) { alert('密码至少需要 6 位'); return; }
+					apiRequest('PATCH', '/api/users/' + encodeURIComponent(item.id), {password: pwd})
+						.then(function() { alert('密码已重置'); reloadUsers(); })
+						.catch(function(err) { alert('重置失败：' + err.message); });
+				});
+				meta.appendChild(pwdBtn);
+
+				var toggleBtn = document.createElement('button');
+				toggleBtn.type = 'button';
+				toggleBtn.className = 'btn btn-ghost';
+				toggleBtn.textContent = item.disabled ? '启用' : '禁用';
+				if (isSelf)
+				{
+					toggleBtn.disabled = true;
+					toggleBtn.title = '不能禁用自己的账号';
+				}
+				toggleBtn.addEventListener('click', function()
+				{
+					apiRequest('PATCH', '/api/users/' + encodeURIComponent(item.id), {disabled: !item.disabled})
+						.then(function() { reloadUsers(); })
+						.catch(function(err) { alert('操作失败：' + err.message); });
+				});
+				meta.appendChild(toggleBtn);
+
+				row.appendChild(meta);
+				listEl.appendChild(row);
+			});
+		}
+
+		openModal({
+			title: '用户管理',
+			wide: true,
+			hideCancel: true,
+			confirmText: '关闭',
+			build: function(body)
+			{
+				var wrap = document.createElement('div');
+				wrap.className = 'user-admin';
+
+				var form = document.createElement('div');
+				form.className = 'user-create';
+				var formTitle = document.createElement('div');
+				formTitle.className = 'user-create-title';
+				formTitle.textContent = '新增用户';
+				form.appendChild(formTitle);
+
+				var usernameInput = document.createElement('input');
+				usernameInput.type = 'text';
+				usernameInput.placeholder = '用户名（2-32 位）';
+				usernameInput.maxLength = 32;
+				form.appendChild(usernameInput);
+
+				var passwordInput = document.createElement('input');
+				passwordInput.type = 'password';
+				passwordInput.placeholder = '初始密码（至少 6 位）';
+				passwordInput.autocomplete = 'new-password';
+				form.appendChild(passwordInput);
+
+				var roleSelect = document.createElement('select');
+				var optUser = document.createElement('option');
+				optUser.value = 'user';
+				optUser.textContent = '普通用户';
+				roleSelect.appendChild(optUser);
+				var optAdmin = document.createElement('option');
+				optAdmin.value = 'admin';
+				optAdmin.textContent = '管理员';
+				roleSelect.appendChild(optAdmin);
+				form.appendChild(roleSelect);
+
+				var createBtn = document.createElement('button');
+				createBtn.type = 'button';
+				createBtn.className = 'btn btn-primary';
+				createBtn.textContent = '创建';
+				createBtn.addEventListener('click', function()
+				{
+					var username = usernameInput.value.trim();
+					if (username.length < 2) { alert('用户名需为 2-32 位'); return; }
+					if (passwordInput.value.length < 6) { alert('初始密码至少需要 6 位'); return; }
+
+					apiRequest('POST', '/api/users', {
+						username: username,
+						password: passwordInput.value,
+						role: roleSelect.value
+					}).then(function()
+					{
+						usernameInput.value = '';
+						passwordInput.value = '';
+						roleSelect.value = 'user';
+						reloadUsers();
+					}).catch(function(err) { alert('创建失败：' + err.message); });
+				});
+				form.appendChild(createBtn);
+				wrap.appendChild(form);
+
+				listEl = document.createElement('div');
+				listEl.className = 'user-list';
+				listEl.textContent = '加载中…';
+				wrap.appendChild(listEl);
+
+				body.appendChild(wrap);
+				reloadUsers();
+			}
+		});
+	}
 
 	/* ---------- Actions ---------- */
 
@@ -529,6 +778,9 @@
 			});
 	});
 
+	btnPassword.addEventListener('click', openChangePassword);
+	btnUsers.addEventListener('click', openUserAdmin);
+
 	function initAuth()
 	{
 		fetch('/api/auth/me', {credentials: 'same-origin'}).then(function(resp)
@@ -547,7 +799,9 @@
 			{
 				if (data && data.user)
 				{
+					state.user = data.user;
 					userNameEl.textContent = data.user.username;
+					btnUsers.hidden = (data.user.role !== 'admin');
 					loadList();
 				}
 			});
