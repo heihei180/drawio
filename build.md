@@ -1,0 +1,264 @@
+# 构建文档（前端 / 后端 / 产物 / 部署）
+
+适用分支：`dev_guoqiang261229`（Node + MySQL + Nginx 版）。Cloudflare 版（`dev_cf`）的差异见文末第七节。
+部署的详细步骤见同目录 `deploy.md`，本文聚焦「怎么构建、产物在哪、怎么拿产物部署」。
+
+---
+
+## 一、仓库结构速览
+
+```
+drawio/
+├── src/main/webapp/            ← 前端（整个目录就是静态部署产物）
+│   ├── home.html               首页（文件列表）
+│   ├── login.html              登录页
+│   ├── index.html              编辑器入口
+│   ├── js/home/                首页/登录页脚本与样式（home.js、home.css、login.js）
+│   ├── js/diagramly/           编辑器业务源码（App.js、CloudClient.js、CloudFile.js …）
+│   ├── js/app.min.js           前端打包产物（由 js/diagramly 等源码构建）
+│   └── js/*.min.js             其它打包产物（见第四节）
+├── server/                     ← 后端源码（Node/Express + mysql2，无需编译）
+│   ├── src/                    index.js、config.js、db.js、auth.js、schema.js、routes/*
+│   ├── scripts/hash-password.js
+│   ├── package.json / package-lock.json
+│   └── node_modules/           npm ci 生成（不提交 git）
+├── etc/build/                  ← 前端构建脚本
+│   ├── build.xml               Ant 构建定义（目标：merge / extensions / app / atlas / integrate / all）
+│   ├── build.properties        路径配置（war.dir、jscompiler 等）
+│   └── compiler.jar            Google Closure Compiler
+├── deploy.md                   部署文档（MySQL + Nginx）
+└── build.md                    本文档
+```
+
+---
+
+## 二、构建环境
+
+| 工具 | 版本 | 用途 | 必需场景 |
+|---|---|---|---|
+| JDK | 8+（本机 Corretto 1.8） | 运行 Ant / Closure Compiler | 重新打包前端 `*.min.js` |
+| Apache Ant | 1.10.x（本机 `D:\soft\apache\apache-ant-1.10.18`） | 执行 `etc/build/build.xml` | 重新打包前端 |
+| Node.js | 18+（推荐 22；本机 v24） | 运行后端、`npm ci` | 后端依赖安装 / 运行 |
+| npm | 随 Node | 安装后端依赖 | 后端 |
+| MySQL | 8.x | 数据库 | 后端运行 |
+| Nginx | 任意稳定版 | 静态托管 + 反代 | 生产部署 |
+
+> Ant 未加入 PATH 时用全路径调用即可（见下文命令）。Windows PowerShell 5.1 不支持 `&&`，多步命令请逐行执行。
+
+---
+
+## 三、前端构建
+
+前端分两类改动，**是否需要构建不同**：
+
+| 改动文件 | 是否需要构建 | 说明 |
+|---|---|---|
+| `home.html`、`login.html`、`js/home/home.css`、`js/home/home.js`、`js/home/login.js` | **不需要** | 普通静态文件，Nginx 直接读取，改完刷新浏览器即可 |
+| `js/diagramly/*.js`（`App.js`、`Devel.js`、`CloudClient.js`、`CloudFile.js`、`EditorUi.js` 等） | **需要** | 这些源码由 Closure Compiler 合并压缩进 `js/app.min.js`（以及 viewer 等产物） |
+
+### 3.1 开发期免构建调试（可选）
+
+在本地调试 `js/diagramly` 源码时，可以给编辑器地址加 `&dev=1`，页面会直接加载 `js/diagramly/*.js` 原文件而不走 `app.min.js`：
+
+```
+http://localhost:8080/index.html?dev=1&cloud=1&splash=0&home=0#N<文件id>
+```
+
+正式环境不要带 `dev=1`（要加载 200 多个脚本，慢）。
+
+### 3.2 正式构建命令（Windows PowerShell）
+
+```powershell
+# 每次构建前必须设置 UTF-8，否则 merge 阶段拼接 shapes.js 含 emoji 会报错
+$env:ANT_OPTS = '-Dfile.encoding=UTF-8'
+$env:ANT_HOME = 'D:\soft\apache\apache-ant-1.10.18'
+
+# 在 etc/build 目录执行（build.properties 用相对路径）
+cd D:\code\github\drawio\etc\build
+& "$env:ANT_HOME\bin\ant.bat" app
+```
+
+Linux / macOS：
+
+```bash
+export ANT_OPTS='-Dfile.encoding=UTF-8'
+cd /opt/drawio/etc/build
+ant app
+```
+
+- 目标 `app` 会自动依赖执行 `release-check → merge → extensions → app` 全过程，耗时约 1.5–2 分钟。
+- 构建成功输出：`BUILD SUCCESSFUL`，最后各步 `0 error(s), 0 warning(s)`。
+- Windows 下 Ant 不在 PATH 时可直接调用 `D:\soft\apache\apache-ant-1.10.18\bin\ant.bat`。
+
+### 3.3 构建产物（在哪）
+
+全部输出在 **`src/main/webapp/js/`**，文件名带 `.min.js`，是**直接提交进 git** 的（服务器部署时不用再构建）：
+
+| 产物 | 说明 |
+|---|---|
+| `js/app.min.js` | **主编辑器应用包**（含 App.js、CloudClient.js、CloudFile.js、CloudFile 缩略图上传等所有 `js/diagramly` 代码），约 12.5MB |
+| `js/viewer.min.js`、`js/viewer-static.min.js` | 只读查看器 / 内嵌图形数据的查看器，各约 8–9MB |
+| `js/extensions.min.js` | 导入导出扩展（VSDX、Mermaid、PlantUML、GraphML、OrgChart 等），约 4.8MB |
+| `js/orgchart.min.js` | 组织架构图布局库，约 0.5MB |
+| `js/shapes-14-6-5.min.js` | 图形库（由 `shapes/`、`stencils/` 下 JS 合并压缩），约 1.5MB |
+| `js/stencils.min.js` | 模具库（公开仓库没有 stencil XML 源，保留仓库自带文件，不重新生成） |
+
+其它说明：
+
+- 构建过程会在仓库根目录临时生成 `build/shapes.js`，结束时自动删除（`merge` 目标末尾 `delete dir=.../build`），无需手工清理。
+- `etc/build/` 下的 `.tmp*.js`、`grapheditor.min.js` 等临时文件也会在构建结束时自动删除。
+- `git status` 里应只看到上面这些 `*.min.js` 的修改（以及你改的源码）。
+
+### 3.4 验证构建结果
+
+```powershell
+# 确认新代码已进入产物（示例：CloudClient）
+Select-String -Path .\src\main\webapp\js\app.min.js -Pattern 'CloudClient' -SimpleMatch | Measure-Object | Select-Object -ExpandProperty Count
+# 或 bash:
+grep -c CloudClient src/main/webapp/js/app.min.js
+```
+
+然后用 `?dev=1` 不带的正常地址访问首页 → 新建/编辑/保存，确认功能正常。
+
+### 3.5 只改了 `js/home/*` 时
+
+不需要 Ant。直接刷新浏览器（Nginx 是 `Cache-Control: no-cache`，本地后端也是 no-cache）。
+
+---
+
+## 四、后端构建（无需编译）
+
+`server/` 是纯 CommonJS 的 Node 项目，没有 TypeScript/打包步骤。所谓「构建」只有两步：
+
+### 4.1 安装依赖
+
+```powershell
+cd D:\code\github\drawio\server
+npm ci                # 按 package-lock.json 精确安装（生产可加 --omit=dev）
+node --check src/index.js        # 可选：语法检查
+```
+
+- 依赖只有 `express`、`mysql2` 两个。
+- 安装结果：`server/node_modules/`（约 80 个包，**不提交 git**，`.gitignore` 已忽略 `node_modules`）。
+- `npm ci` 必须在 `server/` 目录执行（根目录没有 package.json，会报 EUSAGE）。
+
+### 4.2 数据库初始化（运行时步骤）
+
+```powershell
+# 本地默认连接 127.0.0.1:3306 root/root@123456 库 drawio；可用环境变量覆盖
+npm run init-db
+```
+
+- 读取 `server/src/schema.js`，在 MySQL 中创建库 `drawio` 及表：`diagram`（图表 + 缩略图）、`folder`（文件夹）、`users`、`sessions`，并写入默认管理员 `admin / admin123456`。
+- 全部语句幂等（`CREATE TABLE IF NOT EXISTS` / `INSERT IGNORE` / 已存在库跳过 `CREATE DATABASE`），可每次升级重复执行。
+
+### 4.3 启动
+
+```powershell
+npm start            # 或 npm run dev（文件变化自动重启）
+# 默认 http://localhost:8080 ，同时托管 src/main/webapp 静态文件；正式部署用 systemd/pm2/NSSM 常驻
+```
+
+后端环境变量（生产必配）：`PORT`、`DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASSWORD`、`DB_NAME`、`WEBAPP_DIR`，详见 `server/src/config.js`。
+
+---
+
+## 五、构建结果总览（交付给部署的产物）
+
+| 产物 | 位置 | 大小/形态 | 生成方式 |
+|---|---|---|---|
+| 前端静态站点 | `src/main/webapp/` 整个目录 | 约 3300 个文件 / 144MB，其中 `js/*.min.js` 约 69MB | 已随 git 提交；改了 `js/diagramly` 后用 `ant app` 重建 |
+| 后端代码 | `server/`（不含 `node_modules`） | 十几个 JS 文件 | 直接来自 git |
+| 后端依赖 | `server/node_modules/` | 约 81 个包 | 在目标机器执行 `npm ci --omit=dev` |
+| 数据库结构 | MySQL `drawio` 库 4 张表 | 运行时数据 | 执行 `npm run init-db` |
+
+没有独立的 `dist/` 目录：**`src/main/webapp/` 和 `server/` 就是全部产物**。
+
+---
+
+## 六、如何部署（两种方式）
+
+完整步骤（含 Nginx 配置、systemd 单元、HTTPS 证书、备份）见 `deploy.md`，这里只给最小路径。
+
+### 方式 A：服务器直接从 git 拉取（推荐）
+
+```bash
+sudo apt install -y nginx mysql-server git curl
+# Node 22（nodesource）...
+sudo mkdir -p /opt/drawio && cd /opt/drawio
+git clone -b dev_guoqiang261229 https://github.com/heihei180/drawio.git drawio
+cd drawio/server
+npm ci --omit=dev
+DB_HOST=127.0.0.1 DB_USER=drawio DB_PASSWORD='强密码' npm run init-db
+# 配 /etc/drawio/server.env + systemd 启动 drawio-server
+# Nginx：root /opt/drawio/src/main/webapp；location /api/ → proxy_pass http://127.0.0.1:8080
+```
+
+### 方式 B：本地构建后上传产物（服务器不能连 git 时）
+
+```powershell
+# 1) 本地确保前端已构建（如需）：ant app
+# 2) 打包前端产物（整个 webapp 目录）
+tar -czf drawio-webapp.tar.gz -C D:\code\github\drawio\src\main\webapp .
+# PowerShell 等价：Compress-Archive -Path D:\code\github\drawio\src\main\webapp -DestinationPath drawio-webapp.zip
+# 3) 打包后端源码（不要带 node_modules）
+tar -czf drawio-server.tar.gz -C D:\code\github\drawio --exclude node_modules server
+```
+
+上传到服务器后：
+
+```bash
+sudo mkdir -p /opt/drawio/src/main && cd /opt/drawio
+tar -xzf drawio-webapp.tar.gz -C src/main/webapp
+tar -xzf drawio-server.tar.gz
+cd server && npm ci --omit=dev
+DB_HOST=127.0.0.1 DB_USER=drawio DB_PASSWORD='强密码' npm run init-db
+# 之后同方式 A：配 env + systemd + Nginx
+```
+
+### 部署后快速验收
+
+```bash
+curl http://127.0.0.1:8080/api/health     # 后端：{"ok":true,"db":"up"}
+curl -I https://draw.example.com/home.html # Nginx 静态：200
+```
+浏览器打开域名 → 跳登录页 → `admin / admin123456` 登录 → 改密 → 建文件夹/图表、编辑自动保存、列表出现预览图、文件夹内刷新不跳回根目录。
+
+---
+
+## 七、Cloudflare 版（`dev_cf` 分支）的构建差异
+
+`dev_cf` 分支的后端在 `cloudflare/`（Workers + D1，同样是 JS 无需编译），前端仍是同一套 `src/main/webapp`：
+
+```powershell
+# 前端：同上（改 js/diagramly 后 ant app）
+# 后端依赖（wrangler）
+cd cloudflare
+npm ci
+
+# 本地调试
+npm run db:migrate:local     # 本地 D1 应用 migrations
+npm run dev                  # http://127.0.0.1:8787
+
+# 部署（无需自己的服务器）
+npx wrangler deploy          # 打包 src/worker.js + 上传 ../src/main/webapp 静态资源 + 绑定 ../drawio 的 D1
+# 表结构迁移（wrangler d1 migrations apply）
+npx wrangler d1 migrations apply drawio --remote
+```
+
+Cloudflare 版的完整部署说明见该分支下的 `deploy.md`（含 Workers Builds / GitHub Actions 自动部署）。
+
+---
+
+## 八、常见构建问题
+
+| 现象 | 原因与处理 |
+|---|---|
+| `[JSC_READ_ERROR] Cannot read file ../../build/shapes.js` / UTF-8 错误 | 没设置编码：`$env:ANT_OPTS='-Dfile.encoding=UTF-8'` 后重试 |
+| `ant` 不是内部或外部命令 | 未加入 PATH：使用全路径 `D:\soft\apache\apache-ant-1.10.18\bin\ant.bat` |
+| `npm ci` 报 `EUSAGE ... package-lock.json` | 在仓库根目录执行了：先 `cd server`（或 Cloudflare 版的 `cd cloudflare`） |
+| `npm ci` 报 `EPERM: unlink ... esbuild.exe` | 之前 `wrangler dev` 进程残留占用：关闭 dev 窗口或 `Get-Process esbuild,workerd \| Stop-Process -Force` |
+| PowerShell 报 `标记“&&”不是此版本中的有效语句分隔符` | PowerShell 5.1 不支持 `&&`，逐行执行或用 `;`（仅 `npm run xxx` 脚本内部由 cmd 执行） |
+| 构建后 `git diff` 出现一大坨 `*.min.js` | 正常：这些是提交进仓库的产物；若只想改源码未构建，可 `git checkout -- src/main/webapp/js/*.min.js` 还原（但别忘线上需要重新构建） |
+| 改了 `js/diagramly` 但页面没变化 | 忘记 `ant app` 重新打包/没提交 `app.min.js`，或浏览器缓存（Ctrl+F5） |
+| `BUILD FAILED` 在 `release-check` | 看 `etc/build/release-check.js` 输出的具体信息（通常是 bundle 间版本/脚本校验失败，重新完整执行 `ant app`） |
