@@ -7,14 +7,19 @@
 	'use strict';
 
 	var API = '/api/files';
-	var VIEW_TITLES = {all: '全部文档', recent: '最近编辑', trash: '回收站'};
-	var state = {view: 'all', q: '', loading: false, requestId: 0, user: null};
+	var VIEW_TITLES = {all: '我的文件', recent: '最近编辑', trash: '回收站'};
+	var state = {view: 'all', q: '', loading: false, requestId: 0, user: null, folderId: null, path: []};
 	var redirecting = false;
+	var dragState = null;
 
 	var grid = document.getElementById('grid');
 	var empty = document.getElementById('empty');
 	var emptyText = document.getElementById('empty-text');
-	var viewTitle = document.getElementById('view-title');
+	var breadcrumb = document.getElementById('breadcrumb');
+	var folderSection = document.getElementById('folder-section');
+	var folderGrid = document.getElementById('folder-grid');
+	var fileSectionTitle = document.getElementById('file-section-title');
+	var btnNewFolder = document.getElementById('btn-new-folder');
 	var viewCount = document.getElementById('view-count');
 	var searchInput = document.getElementById('search-input');
 	var modalMask = document.getElementById('modal-mask');
@@ -179,6 +184,15 @@
 	function openFile(id)
 	{
 		window.location.href = editorUrl(id);
+	}
+
+	function selectView(view)
+	{
+		state.view = view;
+		document.querySelectorAll('.nav-item').forEach(function(item)
+		{
+			item.classList.toggle('active', item.getAttribute('data-view') === view);
+		});
 	}
 
 	/* ---------- Modal ---------- */
@@ -508,12 +522,112 @@
 
 	function createFile()
 	{
-		apiRequest('POST', API, {name: '未命名图表'}).then(function(meta)
+		var body = {name: '未命名图表'};
+
+		if (state.view === 'all' && state.folderId != null)
+		{
+			body.folderId = state.folderId;
+		}
+
+		apiRequest('POST', API, body).then(function(meta)
 		{
 			openFile(meta.id);
 		}).catch(function(err)
 		{
 			alert('新建失败：' + err.message);
+		});
+	}
+
+	function createFolder()
+	{
+		openModal({
+			title: '新建文件夹',
+			input: true,
+			value: '',
+			placeholder: '文件夹名称',
+			confirmText: '创建',
+			onConfirm: function(name)
+			{
+				var body = {name: name};
+
+				if (state.view === 'all')
+				{
+					body.parentId = state.folderId;
+				}
+
+				apiRequest('POST', '/api/folders', body).then(function()
+				{
+					if (state.view !== 'all')
+					{
+						selectView('all');
+						state.folderId = null;
+						state.path = [];
+					}
+					loadList();
+				}).catch(function(err)
+				{
+					alert('创建文件夹失败：' + err.message);
+				});
+			}
+		});
+	}
+
+	function renameFolder(folder)
+	{
+		openModal({
+			title: '重命名文件夹',
+			input: true,
+			value: folder.name,
+			placeholder: '文件夹名称',
+			confirmText: '保存',
+			onConfirm: function(name)
+			{
+				if (name === folder.name) return;
+
+				apiRequest('PATCH', '/api/folders/' + encodeURIComponent(folder.id), {name: name})
+					.then(function() { loadList(); })
+					.catch(function(err) { alert('重命名失败：' + err.message); });
+			}
+		});
+	}
+
+	function deleteFolder(folder)
+	{
+		openModal({
+			title: '删除文件夹',
+			message: '确定删除文件夹“' + folder.name + '”吗？其中的内容会移动到上一级文件夹。',
+			confirmText: '删除',
+			danger: true,
+			onConfirm: function()
+			{
+				apiRequest('DELETE', '/api/folders/' + encodeURIComponent(folder.id))
+					.then(function() { loadList(); })
+					.catch(function(err) { alert('删除失败：' + err.message); });
+			}
+		});
+	}
+
+	function enterFolder(id)
+	{
+		if (id == null)
+		{
+			state.folderId = null;
+			state.path = [];
+			loadList();
+			return;
+		}
+
+		apiRequest('GET', '/api/folders/' + encodeURIComponent(id)).then(function(data)
+		{
+			state.folderId = id;
+			state.path = data.path || [];
+			loadList();
+		}).catch(function(err)
+		{
+			alert('打开文件夹失败：' + err.message);
+			state.folderId = null;
+			state.path = [];
+			loadList();
 		});
 	}
 
@@ -573,6 +687,199 @@
 					.catch(function(err) { alert('删除失败：' + err.message); });
 			}
 		});
+	}
+
+	/* ---------- Drag and drop ---------- */
+
+	function startDrag(e, type, id)
+	{
+		dragState = {type: type, id: id};
+		e.dataTransfer.effectAllowed = 'move';
+
+		try
+		{
+			e.dataTransfer.setData('text/plain', type + ':' + id);
+		}
+		catch (err)
+		{
+			// Ignore browsers that restrict dataTransfer on dragstart
+		}
+	}
+
+	function endDrag()
+	{
+		dragState = null;
+		document.querySelectorAll('.drop-target').forEach(function(el)
+		{
+			el.classList.remove('drop-target');
+		});
+	}
+
+	function canDrop(drag, targetFolderId)
+	{
+		if (drag == null) return false;
+		if (drag.type === 'folder' && drag.id === targetFolderId) return false;
+		return true;
+	}
+
+	function dropInto(targetFolderId)
+	{
+		var drag = dragState;
+		dragState = null;
+
+		if (drag == null) return;
+		if (drag.type === 'folder' && drag.id === targetFolderId) return;
+
+		var req = (drag.type === 'file') ?
+			apiRequest('PATCH', API + '/' + encodeURIComponent(drag.id), {folderId: targetFolderId}) :
+			apiRequest('PATCH', '/api/folders/' + encodeURIComponent(drag.id), {parentId: targetFolderId});
+
+		req.then(function() { loadList(); })
+			.catch(function(err) { alert('移动失败：' + err.message); });
+	}
+
+	function attachDropTarget(el, getFolderId)
+	{
+		el.addEventListener('dragover', function(e)
+		{
+			if (canDrop(dragState, getFolderId()))
+			{
+				e.preventDefault();
+				e.dataTransfer.dropEffect = 'move';
+				el.classList.add('drop-target');
+			}
+		});
+		el.addEventListener('dragleave', function()
+		{
+			el.classList.remove('drop-target');
+		});
+		el.addEventListener('drop', function(e)
+		{
+			e.preventDefault();
+			el.classList.remove('drop-target');
+			dropInto(getFolderId());
+		});
+	}
+
+	/* ---------- Rendering ---------- */
+
+	function renderFolderCard(folder)
+	{
+		var card = document.createElement('div');
+		card.className = 'folder-card';
+		card.setAttribute('draggable', 'true');
+
+		card.addEventListener('dragstart', function(e) { startDrag(e, 'folder', folder.id); });
+		card.addEventListener('dragend', endDrag);
+		attachDropTarget(card, function() { return folder.id; });
+
+		var main = document.createElement('button');
+		main.type = 'button';
+		main.className = 'folder-card-main';
+		main.title = folder.name;
+
+		var icon = document.createElement('span');
+		icon.className = 'folder-icon';
+		icon.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.6c.5 0 1 .2 1.4.6l1.4 1.4h6.6A2.5 2.5 0 0 1 21 8.5v9A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5v-11z" fill="#fbbf24"/></svg>';
+		main.appendChild(icon);
+
+		var nameEl = document.createElement('span');
+		nameEl.className = 'folder-name';
+		nameEl.textContent = folder.name;
+		main.appendChild(nameEl);
+
+		var count = document.createElement('span');
+		count.className = 'folder-count';
+		count.textContent = (folder.itemCount || 0) + ' 项';
+		main.appendChild(count);
+
+		main.addEventListener('click', function() { enterFolder(folder.id); });
+		card.appendChild(main);
+
+		var actions = document.createElement('div');
+		actions.className = 'folder-card-actions';
+
+		function addBtn(kind, title, handler, danger)
+		{
+			var btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'icon-btn' + (danger ? ' danger' : '');
+			btn.title = title;
+			btn.setAttribute('aria-label', title);
+			btn.innerHTML = iconSvg(kind);
+			btn.addEventListener('click', function(e)
+			{
+				e.stopPropagation();
+				handler();
+			});
+			actions.appendChild(btn);
+		}
+
+		addBtn('edit', '重命名', function() { renameFolder(folder); }, false);
+		addBtn('delete', '删除', function() { deleteFolder(folder); }, true);
+		card.appendChild(actions);
+
+		return card;
+	}
+
+	function renderBreadcrumb()
+	{
+		function addCrumb(name, folderId, current)
+		{
+			var el = document.createElement('button');
+			el.type = 'button';
+			el.className = 'crumb' + (current ? ' current' : '');
+			el.textContent = name;
+			el.title = name;
+
+			if (current)
+			{
+				el.setAttribute('aria-current', 'page');
+			}
+			else
+			{
+				el.addEventListener('click', function() { enterFolder(folderId); });
+				attachDropTarget(el, function() { return folderId; });
+			}
+
+			breadcrumb.appendChild(el);
+		}
+
+		function addSeparator()
+		{
+			var sep = document.createElement('span');
+			sep.className = 'crumb-sep';
+			sep.textContent = '/';
+			breadcrumb.appendChild(sep);
+		}
+
+		breadcrumb.innerHTML = '';
+
+		if (state.view !== 'all')
+		{
+			var label = document.createElement('span');
+			label.className = 'crumb current';
+			label.textContent = VIEW_TITLES[state.view] || '';
+			breadcrumb.appendChild(label);
+			return;
+		}
+
+		addCrumb('我的文件', null, state.folderId == null);
+
+		state.path.forEach(function(item, index)
+		{
+			addSeparator();
+			addCrumb(item.name, item.id, index === state.path.length - 1);
+		});
+
+		if (state.q.length > 0)
+		{
+			addSeparator();
+			var searchLabel = document.createElement('span');
+			searchLabel.className = 'crumb current';
+			searchLabel.textContent = '搜索“' + state.q + '”';
+			breadcrumb.appendChild(searchLabel);
+		}
 	}
 
 	/* ---------- Rendering ---------- */
@@ -668,28 +975,66 @@
 		card.appendChild(thumb);
 		card.appendChild(info);
 
+		if (state.view === 'all' && state.q.length === 0)
+		{
+			// In folder browsing: files can be dragged to folder cards or breadcrumb crumbs
+			card.setAttribute('draggable', 'true');
+			card.addEventListener('dragstart', function(e) { startDrag(e, 'file', item.id); });
+			card.addEventListener('dragend', endDrag);
+		}
+
 		return card;
 	}
 
-	function renderList(items)
+	function renderView(folders, files, total)
 	{
-		grid.innerHTML = '';
-		grid.className = 'grid';
+		var browsing = (state.view === 'all' && state.q.length === 0);
+		var showFolders = browsing && folders.length > 0;
+		var isEmpty = folders.length === 0 && files.length === 0;
 
-		var isEmpty = items.length === 0;
+		folderGrid.innerHTML = '';
+		grid.innerHTML = '';
+
+		folderSection.hidden = !showFolders;
+		fileSectionTitle.hidden = !showFolders;
+		grid.hidden = (files.length === 0);
 		empty.hidden = !isEmpty;
-		grid.hidden = isEmpty;
+
+		folders.forEach(function(folder) { folderGrid.appendChild(renderFolderCard(folder)); });
+		files.forEach(function(item) { grid.appendChild(renderCard(item)); });
 
 		if (isEmpty)
 		{
-			emptyText.textContent = (state.q.length > 0) ? '没有找到匹配的图表' :
-				(state.view === 'trash' ? '回收站是空的' : '还没有图表，点击下方按钮创建第一个吧');
+			var msg;
+
+			if (state.q.length > 0)
+			{
+				msg = '没有找到匹配的图表';
+			}
+			else if (state.view === 'trash')
+			{
+				msg = '回收站是空的';
+			}
+			else if (state.view === 'recent')
+			{
+				msg = '还没有图表';
+			}
+			else if (state.folderId != null)
+			{
+				msg = '这个文件夹还是空的，点击右上角创建图表或文件夹吧';
+			}
+			else
+			{
+				msg = '还没有图表，点击上方按钮创建第一个吧';
+			}
+
+			emptyText.textContent = msg;
 			document.getElementById('btn-empty-new').hidden = (state.q.length > 0 || state.view === 'trash');
 		}
-		else
-		{
-			items.forEach(function(item) { grid.appendChild(renderCard(item)); });
-		}
+
+		renderBreadcrumb();
+		btnNewFolder.hidden = (state.view !== 'all' || state.q.length > 0);
+		viewCount.textContent = (total != null) ? '共 ' + total + ' 个文件' : '';
 	}
 
 	/* ---------- Data loading ---------- */
@@ -697,13 +1042,15 @@
 	function loadList()
 	{
 		var requestId = ++state.requestId;
+		var isAll = (state.view === 'all');
+		var searching = state.q.length > 0;
 		var params = [];
 
 		if (state.view === 'trash')
 		{
 			params.push('trash=1');
 		}
-		if (state.q.length > 0)
+		if (searching)
 		{
 			params.push('q=' + encodeURIComponent(state.q));
 		}
@@ -711,26 +1058,37 @@
 		{
 			params.push('pageSize=12');
 		}
+		if (isAll && !searching)
+		{
+			params.push('folderId=' + encodeURIComponent(state.folderId || 'root'));
+		}
 
-		var url = API + (params.length > 0 ? '?' + params.join('&') : '');
+		var filesUrl = API + (params.length > 0 ? '?' + params.join('&') : '');
+		var foldersReq = (isAll && !searching) ?
+			apiRequest('GET', '/api/folders?parentId=' + encodeURIComponent(state.folderId || 'root')) :
+			Promise.resolve({folders: []});
 
+		renderBreadcrumb();
+		btnNewFolder.hidden = (state.view !== 'all' || searching);
+		folderSection.hidden = true;
+		fileSectionTitle.hidden = true;
 		grid.innerHTML = '<div class="loading">加载中…</div>';
 		grid.hidden = false;
 		empty.hidden = true;
 
-		apiRequest('GET', url).then(function(data)
+		Promise.all([apiRequest('GET', filesUrl), foldersReq]).then(function(results)
 		{
 			if (requestId !== state.requestId) return;
 
-			state.items = data.items || [];
-			renderList(state.items);
-
-			viewTitle.textContent = VIEW_TITLES[state.view] || '全部文档';
-			viewCount.textContent = (data.total != null) ? '共 ' + data.total + ' 个' : '';
+			var data = results[0];
+			var folders = (results[1] && results[1].folders) || [];
+			renderView(folders, data.items || [], data.total);
 		}).catch(function(err)
 		{
 			if (requestId !== state.requestId) return;
 
+			folderSection.hidden = true;
+			fileSectionTitle.hidden = true;
 			grid.innerHTML = '';
 			grid.hidden = true;
 			empty.hidden = false;
@@ -746,11 +1104,9 @@
 	{
 		btn.addEventListener('click', function()
 		{
-			document.querySelectorAll('.nav-item').forEach(function(other)
-			{
-				other.classList.toggle('active', other === btn);
-			});
-			state.view = btn.getAttribute('data-view');
+			selectView(btn.getAttribute('data-view'));
+			state.folderId = null;
+			state.path = [];
 			loadList();
 		});
 	});
@@ -767,6 +1123,7 @@
 
 	document.getElementById('btn-new').addEventListener('click', createFile);
 	document.getElementById('btn-empty-new').addEventListener('click', createFile);
+	btnNewFolder.addEventListener('click', createFolder);
 
 	btnLogout.addEventListener('click', function()
 	{

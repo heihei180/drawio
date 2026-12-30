@@ -52,3 +52,6 @@ src/main/webapp/WEB-INF/lib/re2j-*.jar
 src/main/webapp/WEB-INF/lib/threetenbp-*.jar
 
 .idea
+
+# Cloudflare Workers version (tracked on dev_cf branch only)
+cloudflare/
