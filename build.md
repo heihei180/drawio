@@ -398,9 +398,9 @@ sudo GIT_PULL=1 bash scripts/server-build.sh
 - 流水线源：Codeup 仓库 + 分支
 - 「主机部署」步骤（目标 ECS 加入云效主机组）：脚本只写：
   ```bash
-  cd /opt/drawio && GIT_PULL=1 bash scripts/server-build.sh env ENV_FILE=/etc/drawio/server.env
+  cd /opt/drawio && GIT_PULL=1 bash scripts/server-build.sh
   ```
-  （或 `sudo GIT_PULL=1 bash scripts/server-build.sh`；`sudo` 保留环境变量用 `sudo -E`）。
+  （默认读取 `/etc/drawio/server.env`；不是 root 用户时用 `sudo -E GIT_PULL=1 bash scripts/server-build.sh`，需要密码或免密见主机部署账号配置）。
 - 服务器上装 JDK/Ant 一次即可；之后每次流水线触发都在服务器上从源码重建最新前端 + 安装后端依赖 + 重启。
 
 ### 10.4 Docker 方式（只用 Docker，服务器无需 Node/JDK/Ant）
