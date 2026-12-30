@@ -262,3 +262,94 @@ Cloudflare 版的完整部署说明见该分支下的 `deploy.md`（含 Workers 
 | 构建后 `git diff` 出现一大坨 `*.min.js` | 正常：这些是提交进仓库的产物；若只想改源码未构建，可 `git checkout -- src/main/webapp/js/*.min.js` 还原（但别忘线上需要重新构建） |
 | 改了 `js/diagramly` 但页面没变化 | 忘记 `ant app` 重新打包/没提交 `app.min.js`，或浏览器缓存（Ctrl+F5） |
 | `BUILD FAILED` 在 `release-check` | 看 `etc/build/release-check.js` 输出的具体信息（通常是 bundle 间版本/脚本校验失败，重新完整执行 `ant app`） |
+
+---
+
+## 九、CI 从零构建（云效 Codeup Flow 等流水线）
+
+流水线不知道本次提交改了哪里，所以采用**每次全量重建**：不管改的是 `js/diagramly`、`js/home` 还是 `server/`，都重新跑一遍前端打包 + 后端依赖安装，统一出一个可部署产物。仓库已提供现成脚本与构建镜像定义。
+
+### 9.1 相关文件
+
+| 文件 | 作用 |
+|---|---|
+| `scripts/ci-build.sh` | 一键全量构建脚本（校验工具 → `ant app` 重建全部前端包 → `server` 生产依赖 + 语法检查 → 打包产物） |
+| `ci/Dockerfile.build` | 构建环境镜像：Node 22 + JDK 8（Temurin）+ Apache Ant，已设 `ANT_OPTS=-Dfile.encoding=UTF-8` |
+| `release/drawio-release.tar.gz` | 构建产物（已加入 `.gitignore`，不提交） |
+
+### 9.2 构建脚本做了什么
+
+```bash
+bash scripts/ci-build.sh
+```
+
+依次执行：
+
+1. 检查 `node`、`npm`、`ant`、`java`（Ant 走 `ANT_HOME/bin/ant` 或 PATH），打印版本
+2. 设置 `ANT_OPTS=-Dfile.encoding=UTF-8`，在 `etc/build` 执行 `ant app`（依赖 `release-check → merge → extensions → app`，约 1.5–2 分钟），并校验 `app.min.js`、`viewer*.min.js`、`extensions.min.js`、`orgchart.min.js`、`shapes-14-6-5.min.js` 等产物非空
+3. `cd server && npm ci --omit=dev` 安装生产依赖，`node --check` 检查全部后端 JS
+4. `tar -czf release/drawio-release.tar.gz src/main/webapp server`（含 `server/node_modules`，约 50MB）
+
+> 说明：公开仓库没有 stencil XML 源，`stencils.min.js` 不会重新生成、沿用仓库自带文件（上游设计如此）；`integrate.min.js` 同理只在存在对应构建步骤时才更新。其余 `.min.js` 均为全量重建。
+
+### 9.3 构建环境镜像
+
+`ci/Dockerfile.build` 已定义好全部依赖（Node 22 + JDK 8 + Ant），推送到镜像仓库（如阿里云容器镜像服务 ACR）后，在云效流水线「构建」步骤选中该镜像即可，无需每次安装 JDK/Ant：
+
+```bash
+docker build -f ci/Dockerfile.build -t <你的ACR>/drawio-build:latest .
+docker push <你的ACR>/drawio-build:latest
+```
+
+如果流水线只能用云效自带 Node 镜像，可在构建前加一段 shell 临时安装：
+
+```bash
+apt-get update && apt-get install -y --no-install-recommends openjdk-8-jdk-headless ant \
+  || apt-get install -y --no-install-recommends default-jdk ant
+# 或者下载 Ant 二进制包解压后 export ANT_HOME=...
+```
+
+（官方 `node:22-bookworm` 等较新发行版没有 openjdk-8 包，所以**推荐用 `ci/Dockerfile.build` 自定义镜像**，稳定且快。）
+
+### 9.4 云效 Codeup Flow 流水线配置示例
+
+**1）流水线源**
+
+- 仓库：Codeup 里的 `drawio` 仓库（本分支）
+- 分支：`dev_guoqiang261229`（或你的发布分支）
+- 触发：代码提交 / 合并请求（任意文件改动都会全量重建，无需路径过滤）
+
+**2）构建步骤**（镜像选 `ci/Dockerfile.build` 构建出的 `drawio-build`，或自带 Node 镜像 + 上面的安装命令）
+
+```bash
+bash scripts/ci-build.sh
+```
+
+产物目录/文件：`release/drawio-release.tar.gz`（在流水线「构建物/制品」里上报 `release/drawio-release.tar.gz` 供部署步骤下载）。
+
+**3）部署步骤**（云效「主机部署」组件，先把目标 ECS 加入主机组；敏感信息放流水线加密变量）
+
+```bash
+set -e
+mkdir -p /opt/drawio
+tar -xzf $ARTIFACT/drawio-release.tar.gz -C /opt/drawio
+
+# 表结构初始化/升级（幂等：CREATE TABLE IF NOT EXISTS / INSERT IGNORE）
+cd /opt/drawio/server
+DB_HOST=127.0.0.1 DB_USER=drawio DB_PASSWORD="$DB_PASSWORD" npm run init-db
+
+# 重启后端
+systemctl restart drawio-server
+
+# 健康检查
+curl -fsS http://127.0.0.1:8080/api/health
+```
+
+说明：
+
+- **目标服务器只需要 Node.js 22（运行 `server/`）+ MySQL + Nginx**，不需要 JDK/Ant。
+- 首次部署前需要先手工完成：MySQL 建库/账号、`/etc/drawio/server.env`、`drawio-server.service`、Nginx 配置 —— 见 `deploy.md`。
+- 部署脚本里的 `$ARTIFACT` 换成云效主机部署组件传入的制品路径（不同组件变量名不同，按控制台提示填写）。
+- 若目标机 Node 版本与构建镜像不同，可把 `server/node_modules` 去掉后在目标机重新 `npm ci --omit=dev`（构建镜像用的是 Node 22，一般与生产一致即可直接用）。
+- 若不用云效「主机部署」：可在构建步骤用 SSH/SCP 脚本把 `drawio-release.tar.gz` 传过去执行同样命令；或 Codeup Webhook 触发服务器脚本 `git pull && bash scripts/ci-build.sh`（那种方式服务器上要装 JDK/Ant）。
+- 之前 `dev_cf` 分支的 `.github/workflows/deploy-cloudflare.yml` 是 GitHub Actions，云效不识别；本分支的 CI 以 `scripts/ci-build.sh` + 云效流水线为准。
