@@ -195,6 +195,90 @@
 		});
 	}
 
+	function readLocationFromUrl()
+	{
+		var params = new URLSearchParams(window.location.search);
+		var view = params.get('view');
+		var folder = params.get('folder');
+
+		return {
+			view: (view === 'recent' || view === 'trash') ? view : 'all',
+			folderId: (folder != null && folder.length > 0) ? folder : null
+		};
+	}
+
+	function buildHomeUrl()
+	{
+		var params = [];
+
+		if (state.view !== 'all')
+		{
+			params.push('view=' + encodeURIComponent(state.view));
+		}
+		else if (state.folderId != null)
+		{
+			params.push('folder=' + encodeURIComponent(state.folderId));
+		}
+
+		return 'home.html' + (params.length > 0 ? '?' + params.join('&') : '');
+	}
+
+	/**
+	 * Keeps the address bar in sync with the current view/folder so that a
+	 * refresh or a shared link opens the same folder.
+	 */
+	function syncUrl(replace)
+	{
+		try
+		{
+			if (replace)
+			{
+				window.history.replaceState(null, '', buildHomeUrl());
+			}
+			else
+			{
+				window.history.pushState(null, '', buildHomeUrl());
+			}
+		}
+		catch (e)
+		{
+			// Ignore history errors
+		}
+	}
+
+	function loadFolderFromLocation(folderId)
+	{
+		apiRequest('GET', '/api/folders/' + encodeURIComponent(folderId)).then(function(data)
+		{
+			state.folderId = folderId;
+			state.path = data.path || [];
+			loadList();
+		}).catch(function()
+		{
+			// Folder deleted or invalid: back to root
+			state.folderId = null;
+			state.path = [];
+			syncUrl(true);
+			loadList();
+		});
+	}
+
+	function initLocation()
+	{
+		var loc = readLocationFromUrl();
+		selectView(loc.view);
+
+		if (loc.view !== 'all' || loc.folderId == null)
+		{
+			state.folderId = null;
+			state.path = [];
+			loadList();
+			return;
+		}
+
+		loadFolderFromLocation(loc.folderId);
+	}
+
 	/* ---------- Modal ---------- */
 
 	function openModal(options)
@@ -562,6 +646,7 @@
 						selectView('all');
 						state.folderId = null;
 						state.path = [];
+						syncUrl(true);
 					}
 					loadList();
 				}).catch(function(err)
@@ -613,6 +698,7 @@
 		{
 			state.folderId = null;
 			state.path = [];
+			syncUrl(false);
 			loadList();
 			return;
 		}
@@ -621,12 +707,14 @@
 		{
 			state.folderId = id;
 			state.path = data.path || [];
+			syncUrl(false);
 			loadList();
 		}).catch(function(err)
 		{
 			alert('打开文件夹失败：' + err.message);
 			state.folderId = null;
 			state.path = [];
+			syncUrl(true);
 			loadList();
 		});
 	}
@@ -1107,8 +1195,30 @@
 			selectView(btn.getAttribute('data-view'));
 			state.folderId = null;
 			state.path = [];
+			syncUrl(false);
 			loadList();
 		});
+	});
+
+	window.addEventListener('popstate', function()
+	{
+		if (state.user == null)
+		{
+			return;
+		}
+
+		var loc = readLocationFromUrl();
+		selectView(loc.view);
+
+		if (loc.view !== 'all' || loc.folderId == null)
+		{
+			state.folderId = null;
+			state.path = [];
+			loadList();
+			return;
+		}
+
+		loadFolderFromLocation(loc.folderId);
 	});
 
 	searchInput.addEventListener('input', function()
@@ -1159,7 +1269,7 @@
 					state.user = data.user;
 					userNameEl.textContent = data.user.username;
 					btnUsers.hidden = (data.user.role !== 'admin');
-					loadList();
+					initLocation();
 				}
 			});
 		}).catch(function(err)

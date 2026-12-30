@@ -134,11 +134,22 @@ CloudClient.prototype.getFile = function(id, success, error, asLibrary, checkExi
 				name: data.name,
 				version: data.version,
 				size: data.size,
+				hasThumbnail: !!data.hasThumbnail,
 				createdAt: data.createdAt,
 				updatedAt: data.updatedAt
 			};
 
-			success(new CloudFile(this.editorUi, data.xml, meta));
+			var file = new CloudFile(this.editorUi, data.xml, meta);
+			success(file);
+
+			// Backfill the preview image for files saved before thumbnails existed
+			if (!meta.hasThumbnail)
+			{
+				window.setTimeout(function()
+				{
+					file.uploadThumbnail();
+				}, 1200);
+			}
 		}
 		catch (e)
 		{
@@ -148,6 +159,14 @@ CloudClient.prototype.getFile = function(id, success, error, asLibrary, checkExi
 			}
 		}
 	}), error);
+};
+
+/**
+ * Uploads the PNG thumbnail (bytes) of the file with the given ID.
+ */
+CloudClient.prototype.saveThumbnail = function(id, bytes, success, error)
+{
+	this.request('PUT', this.baseUrl + '/' + encodeURIComponent(id) + '/thumbnail', bytes, success, error, 'image/png');
 };
 
 /**

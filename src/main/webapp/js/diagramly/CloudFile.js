@@ -79,6 +79,59 @@ CloudFile.prototype.isRevisionHistorySupported = function()
 };
 
 /**
+ * Generates a PNG preview of the diagram with the editor's getThumbnail and
+ * uploads it to the backend. Best-effort: failures are ignored.
+ */
+CloudFile.prototype.uploadThumbnail = function()
+{
+	if (this.ui == null || this.ui.getCurrentFile() != this || typeof this.ui.getThumbnail !== 'function')
+	{
+		return;
+	}
+
+	var file = this;
+
+	try
+	{
+		this.ui.getThumbnail(480, function(canvas)
+		{
+			if (canvas == null || file.ui.getCurrentFile() != file)
+			{
+				return;
+			}
+
+			try
+			{
+				var dataUrl = canvas.toDataURL('image/png');
+				var binary = atob(dataUrl.substring(dataUrl.indexOf(',') + 1));
+				var bytes = new Uint8Array(binary.length);
+
+				for (var i = 0; i < binary.length; i++)
+				{
+					bytes[i] = binary.charCodeAt(i);
+				}
+
+				// Server limit is 5MB per thumbnail
+				if (bytes.length > 5 * 1024 * 1024)
+				{
+					return;
+				}
+
+				file.peer.saveThumbnail(file.getId(), bytes, function() {}, function() {});
+			}
+			catch (e)
+			{
+				// Ignore thumbnail errors
+			}
+		}, 0);
+	}
+	catch (e)
+	{
+		// Ignore thumbnail errors
+	}
+};
+
+/**
  * Loads the latest version of the file and passes it to success.
  */
 CloudFile.prototype.getLatestVersion = function(success, error)
@@ -193,6 +246,7 @@ CloudFile.prototype.saveFile = function(title, revision, success, error, unloadi
 				this.fileSaved(savedData, savedEtag, mxUtils.bind(this, function()
 				{
 					this.contentChanged();
+					this.uploadThumbnail();
 
 					if (success != null)
 					{
