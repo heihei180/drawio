@@ -6,7 +6,7 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "drawio"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "599ef144-5907-4626-94d0-07e5f05a5ac7"
 
 # Serve the draw.io webapp (src/main/webapp of this repo) as static assets.
 # The worker handles /api/* and "/" (redirect to home.html); everything else

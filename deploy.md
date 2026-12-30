@@ -35,12 +35,14 @@
 
 ## 一、本地开发调试
 
-前置：Node.js 18+（推荐 22），`cloudflare/` 目录下已安装 wrangler（未安装时先 `npm install`）。
+前置：Node.js 18+（推荐 22）。wrangler 是 `cloudflare/` 下的 devDependency，**所有 npm/wrangler 命令必须在 `cloudflare` 子目录执行**（仓库根目录没有 package.json，在根目录跑 `npm ci` 会报 EUSAGE）。
+
+> Windows PowerShell 5.1 不支持 `&&` 连接命令，多步命令请逐行执行；`npm run xxx` 脚本内部由 cmd.exe 执行，不受影响。
 
 ```powershell
 cd d:\code\github\drawio\cloudflare
 
-npm install                  # 首次
+npm ci                       # 首次
 npm run db:migrate:local     # 初始化本地 D1（001 + 002）
 npm run dev                  # http://127.0.0.1:8787
 ```
@@ -238,19 +240,22 @@ $env:ANT_OPTS = '-Dfile.encoding=UTF-8'
 
 ### 方式 B：Cloudflare Workers Builds（Cloudflare 自动感知 git 提交）
 
-Cloudflare Dashboard → Workers & Pages → Create → Workers →「Connect to Git」→ 选择你的 GitHub 仓库和分支 `dev_cf`：
+先完成前面「首次部署（手动）」的第 2、3 步：`d1 create` 拿到 `database_id` 填进 `wrangler.toml`，并执行过 `npm run db:migrate:remote`。**把填好 `database_id` 的 `wrangler.toml` 提交并推送到 GitHub**（否则线上拉到的还是占位符 `REPLACE_WITH_D1_DATABASE_ID`，构建会失败）。
 
-- Root directory：`cloudflare`
-- Build command：`npm ci`
-- Deploy command：`npx wrangler deploy`（默认）
+Cloudflare Dashboard → Workers & Pages → Create → Workers →「Connect to Git」→ 选择你的 GitHub 仓库和分支 `dev_cf`，然后填写：
 
-保存后，每次推送到 `dev_cf` Cloudflare 自动构建并部署；需要首次先在本地执行过 `d1 create` + `db:migrate:remote` 并提交 `database_id`。如果希望它顺带补表，可把 Build command 改成：
+| 配置项 | 填写 |
+|---|---|
+| Root directory（高级设置） | `cloudflare` |
+| Build command | `npm ci` |
+| Deploy command | `npx wrangler deploy`（保持默认） |
 
-```
-npm ci && npx wrangler d1 execute drawio --remote --file=./migrations/001_init.sql && npx wrangler d1 execute drawio --remote --file=./migrations/002_users.sql
-```
+要点：
 
-（Cloudflare 构建环境已自动注入 Wrangler 认证，不需要额外 Token。）
+- **Root directory 必须填 `cloudflare`**，否则构建在仓库根目录执行 `npm ci`，会报 `can only install with an existing package-lock.json`（仓库根目录没有 package.json）。
+- Build command 只留 `npm ci`，不要把 `d1 execute` 等迁移命令拼进 Build command：建表/默认用户只需在首次部署前手动执行一次即可（SQL 幂等，重复执行也没问题，但构建环境里跑 `wrangler d1 execute --remote` 不保证有对应权限）。
+- 保存后，每次推送到 `dev_cf`（改动 `cloudflare/**` 或 `src/main/webapp/**`）Cloudflare 自动构建并部署。
+- 注意：Workers Builds 同样不做 Ant 打包，改过 `js/diagramly/*` 源码的话请先在本地 `ant app` 重新打包并提交 `app.min.js`。
 
 ---
 
