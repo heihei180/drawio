@@ -257,6 +257,11 @@ Cloudflare Dashboard → Workers & Pages → Create → Workers →「Connect to
 - 保存后，每次推送到 `dev_cf`（改动 `cloudflare/**` 或 `src/main/webapp/**`）Cloudflare 自动构建并部署。
 - 注意：Workers Builds 同样不做 Ant 打包，改过 `js/diagramly/*` 源码的话请先在本地 `ant app` 重新打包并提交 `app.min.js`。
 
+- 初始化数据：
+```shell
+cd D:\code\github\drawio\cloudflare
+npm run db:migrate:remote      # 首次初始化远程 D1（001 + 002）
+```
 ---
 
 ## 六、自定义域名与访问加固
