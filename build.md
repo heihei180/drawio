@@ -353,3 +353,68 @@ curl -fsS http://127.0.0.1:8080/api/health
 - 若目标机 Node 版本与构建镜像不同，可把 `server/node_modules` 去掉后在目标机重新 `npm ci --omit=dev`（构建镜像用的是 Node 22，一般与生产一致即可直接用）。
 - 若不用云效「主机部署」：可在构建步骤用 SSH/SCP 脚本把 `drawio-release.tar.gz` 传过去执行同样命令；或 Codeup Webhook 触发服务器脚本 `git pull && bash scripts/ci-build.sh`（那种方式服务器上要装 JDK/Ant）。
 - 之前 `dev_cf` 分支的 `.github/workflows/deploy-cloudflare.yml` 是 GitHub Actions，云效不识别；本分支的 CI 以 `scripts/ci-build.sh` + 云效流水线为准。
+
+---
+
+## 十、服务端源码构建（每次发布在服务器上从源码全量重建）
+
+适用于「**不信任本地/CI 是否已构建、也不依赖仓库里提交的 `app.min.js`，每次发布都让服务器自己按源码重建**」的场景。
+
+### 10.1 服务器前置（一次性）
+
+服务器需要：Node.js 20/22、**JDK 8+**、**Apache Ant 1.10+**、git、MySQL、Nginx。
+
+```bash
+sudo apt update
+sudo apt install -y openjdk-8-jdk-headless ant git
+java -version && ant -version        # 确认可用；Ant 未在 PATH 时 export ANT_HOME=/opt/apache-ant-1.10.18
+```
+
+代码放在服务器仓库目录（如 `/opt/drawio`，`git clone -b dev_guoqiang261229 <fork>`），其余 MySQL、`/etc/drawio/server.env`、`drawio-server.service`、Nginx 按 `deploy.md` 配好。
+
+### 10.2 每次发布（一条命令）
+
+```bash
+cd /opt/drawio
+sudo GIT_PULL=1 bash scripts/server-build.sh
+```
+
+`GIT_PULL=1` 会先 `git pull --ff-only` 拉取最新源码，然后 `scripts/server-build.sh` 依次执行：
+
+1. 检查 `node` / `npm` / `java` / `ant` 并打印版本
+2. **`rm -f` 删除仓库里已提交的 `app.min.js`、`viewer*.min.js`、`extensions.min.js`、`orgchart.min.js`、`shapes-14-6-5.min.js`**（避免误用旧产物）
+3. 设 `ANT_OPTS=-Dfile.encoding=UTF-8`，在 `etc/build` 执行 `ant app`，**从 `js/diagramly` 等源码全量重建**全部前端包，并逐一校验产物非空
+4. `cd server && npm ci --omit=dev` 按 lock 文件安装生产依赖，`node --check` 检查全部后端 JS
+5. 读取 `/etc/drawio/server.env`（`DB_HOST/DB_USER/DB_PASSWORD/DB_NAME` 等），执行 `npm run init-db`（幂等建表/升级）
+6. `systemctl restart drawio-server`，并轮询 `http://127.0.0.1:8080/api/health` 直到返回 `{"ok":true,"db":"up"}`
+7. 打印本次构建时间和 git 提交号
+
+可选参数（环境变量）：`ENV_FILE=/etc/drawio/server.env`、`SERVICE_NAME=drawio-server`、`SKIP_INIT_DB=1`、`SKIP_RESTART=1`（只构建不重启，用于验证）。
+
+脚本已实测：删除预置 bundle 后 Ant 仅用源码重建成功，产物与原来一致，后端依赖/健康检查通过。
+
+### 10.3 云效 Codeup 流水线里怎么用
+
+- 流水线源：Codeup 仓库 + 分支
+- 「主机部署」步骤（目标 ECS 加入云效主机组）：脚本只写：
+  ```bash
+  cd /opt/drawio && GIT_PULL=1 bash scripts/server-build.sh env ENV_FILE=/etc/drawio/server.env
+  ```
+  （或 `sudo GIT_PULL=1 bash scripts/server-build.sh`；`sudo` 保留环境变量用 `sudo -E`）。
+- 服务器上装 JDK/Ant 一次即可；之后每次流水线触发都在服务器上从源码重建最新前端 + 安装后端依赖 + 重启。
+
+### 10.4 Docker 方式（只用 Docker，服务器无需 Node/JDK/Ant）
+
+提供 `docker/Dockerfile` 多阶段构建：`build` 阶段（Node 22 + JDK 8 + Ant）在镜像构建时删除旧 bundle 并 `ant app` 从源码重建前端、`npm ci --omit=dev`；`runtime` 阶段只含重建后的 webapp + server，启动时执行 `node src/init-db.js`（幂等）再启动服务。
+
+```bash
+cd /opt/drawio
+docker build -f docker/Dockerfile -t drawio:latest .
+docker rm -f drawio || true
+docker run -d --name drawio --restart unless-stopped --network host \
+  --env-file /etc/drawio/server.env -e WEBAPP_DIR=/app/webapp drawio:latest
+```
+
+- 每次 `docker build` 都从当前源码全量重建，不依赖仓库里的 `*.min.js`；服务器只需 Docker。
+- 容器内 Express 已托管静态文件，可直接暴露 8080；前面仍可放 Nginx。
+- 说明：本机没有 Docker 环境，Dockerfile 未做实际构建验证，逻辑与已实测的 `scripts/server-build.sh` 一致。

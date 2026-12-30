@@ -245,9 +245,24 @@ UPDATE diagram SET owner_id = 'c9fe3b23-1abe-4cda-966d-7e140be92626' WHERE owner
 
 ## 四、日常更新与发布
 
+### 推荐：服务端一键源码构建 + 发布（每次全量重建，不依赖仓库里的 `app.min.js`）
+
+服务器需一次性装好构建工具：`sudo apt install -y openjdk-8-jdk-headless ant`（已有 Node 22 的前提下）。之后每次发布：
+
+```bash
+cd /opt/drawio
+sudo GIT_PULL=1 bash scripts/server-build.sh
+```
+
+脚本会：`git pull --ff-only` → **删除已提交的 `*.min.js` 并用 Ant 从源码全量重建前端** → `server && npm ci --omit=dev` → 读取 `/etc/drawio/server.env` 执行 `init-db`（幂等）→ `systemctl restart drawio-server` → 轮询 `/api/health` 校验。云效流水线的「主机部署」步骤里也只需执行这一条命令。详见 `build.md` 第十节。
+
+### 手动分步（等价操作）
+
 ```bash
 cd /opt/drawio
 sudo git pull
+# 改了 js/diagramly/*（或想确保最新）时，在服务器上重建前端
+(cd etc/build && sudo -E env ANT_OPTS='-Dfile.encoding=UTF-8' ant app)
 # 后端依赖有变化时
 (cd server && sudo npm ci --omit=dev)
 # 表结构有变化时（init-db 幂等，可每次执行）
@@ -256,7 +271,7 @@ sudo systemctl restart drawio-server
 ```
 
 - 只改前端 `js/home/*`、`home.html`、`login.html`：`git pull` 后刷新浏览器即可（Nginx 直接读文件，无需 reload）。
-- 改了 `js/diagramly/*` 源码（`CloudClient.js`、`CloudFile.js`、`App.js` 等）：先在本地重新打包并提交 `app.min.js`，再推送到仓库（见下）。
+- 改了 `js/diagramly/*` 源码（`CloudClient.js`、`CloudFile.js`、`App.js` 等）：用上面的 `scripts/server-build.sh` 在服务器重建，或本地重新打包并提交 `app.min.js`（见下）。
 - 改了 `server/` 后端：`git pull` + `systemctl restart drawio-server`。
 
 ### 前端打包（改 `js/diagramly` 源码后执行）

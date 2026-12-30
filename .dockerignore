@@ -1,0 +1,7 @@
+.git
+.idea
+node_modules
+**/node_modules
+release
+cloudflare
+build
