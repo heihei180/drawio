@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>登录 - 我的图表</title>
+	<link rel="stylesheet" href="js/home/home.css">
+</head>
+<body class="login-page">
+	<div class="login-card">
+		<div class="login-brand">
+			<div class="brand-logo" aria-hidden="true">
+				<svg viewBox="0 0 32 32" width="42" height="42">
+					<rect x="2" y="2" width="28" height="28" rx="7" fill="#2563eb"/>
+					<rect x="8" y="8" width="7" height="7" rx="2" fill="#fff"/>
+					<rect x="17" y="8" width="7" height="7" rx="2" fill="#bfdbfe"/>
+					<rect x="8" y="17" width="7" height="7" rx="2" fill="#bfdbfe"/>
+					<rect x="17" y="17" width="7" height="7" rx="2" fill="#fff"/>
+				</svg>
+			</div>
+			<div class="login-title">我的图表</div>
+			<div class="login-subtitle">登录后管理你的图表</div>
+		</div>
+		<form id="login-form" class="login-form" autocomplete="on">
+			<label class="login-field">
+				<span>用户名</span>
+				<input id="login-username" name="username" type="text" required autocomplete="username" autofocus>
+			</label>
+			<label class="login-field">
+				<span>密码</span>
+				<input id="login-password" name="password" type="password" required autocomplete="current-password">
+			</label>
+			<div id="login-error" class="login-error" hidden></div>
+			<button id="login-submit" class="btn btn-primary login-submit" type="submit">登录</button>
+		</form>
+	</div>
+	<script src="js/home/login.js"></script>
+</body>
+</html>

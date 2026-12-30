@@ -377,3 +377,273 @@ button {
 	justify-content: flex-end;
 	gap: 10px;
 }
+
+/* User box in top bar */
+.userbox {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-left: 12px;
+	white-space: nowrap;
+}
+
+.user-name {
+	max-width: 120px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 13px;
+	color: #4b5563;
+}
+
+/* Login page */
+.login-page {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 100vh;
+	padding: 24px;
+	background: linear-gradient(160deg, #eef4ff 0%, #f5f7fb 55%, #eef2ff 100%);
+}
+
+.login-card {
+	width: 380px;
+	max-width: 100%;
+	padding: 34px 34px 30px;
+	background: #fff;
+	border: 1px solid #e5e9f2;
+	border-radius: 16px;
+	box-shadow: 0 18px 50px rgba(37, 99, 235, 0.12);
+}
+
+.login-brand {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	margin-bottom: 26px;
+}
+
+.login-title {
+	margin-top: 12px;
+	font-size: 20px;
+	font-weight: 600;
+	color: #1f2937;
+}
+
+.login-subtitle {
+	margin-top: 6px;
+	font-size: 13px;
+	color: #9ca3af;
+}
+
+.login-form {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+
+.login-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13px;
+	color: #4b5563;
+}
+
+.login-field input {
+	height: 40px;
+	padding: 0 12px;
+	border: 1px solid #d1d5db;
+	border-radius: 8px;
+	font-size: 14px;
+	outline: none;
+	transition: border-color 0.15s;
+}
+
+.login-field input:focus {
+	border-color: #2563eb;
+	box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.login-error {
+	padding: 9px 12px;
+	border-radius: 8px;
+	background: #fef2f2;
+	color: #dc2626;
+	font-size: 13px;
+	line-height: 1.5;
+}
+
+.login-submit {
+	height: 42px;
+	margin-top: 4px;
+	font-size: 15px;
+}
+
+.login-submit:disabled {
+	opacity: 0.7;
+	cursor: default;
+}
+
+/* Account and user management */
+.modal.wide {
+	width: 620px;
+}
+
+.modal-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-bottom: 12px;
+	font-size: 13px;
+	color: #4b5563;
+}
+
+.modal-field input,
+.modal-field select {
+	height: 38px;
+	padding: 0 10px;
+	border: 1px solid #d1d5db;
+	border-radius: 8px;
+	font-size: 14px;
+	outline: none;
+	background: #fff;
+}
+
+.modal-field input:focus,
+.modal-field select:focus {
+	border-color: #2563eb;
+}
+
+.user-admin {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+
+.user-create {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	padding: 12px;
+	border: 1px solid #e5e9f2;
+	border-radius: 10px;
+	background: #f9fafb;
+}
+
+.user-create-title {
+	width: 100%;
+	font-size: 13px;
+	font-weight: 600;
+	color: #374151;
+	margin-bottom: -2px;
+}
+
+.user-create input,
+.user-create select {
+	height: 34px;
+	padding: 0 8px;
+	border: 1px solid #d1d5db;
+	border-radius: 8px;
+	font-size: 13px;
+	outline: none;
+	background: #fff;
+}
+
+.user-create input[type="text"] {
+	width: 130px;
+}
+
+.user-create input[type="password"] {
+	width: 150px;
+}
+
+.user-create .btn {
+	height: 34px;
+	padding: 0 14px;
+}
+
+.user-list {
+	display: flex;
+	flex-direction: column;
+	max-height: 320px;
+	overflow: auto;
+	border: 1px solid #e5e9f2;
+	border-radius: 10px;
+}
+
+.user-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	border-bottom: 1px solid #f1f5f9;
+}
+
+.user-row:last-child {
+	border-bottom: none;
+}
+
+.user-row-name {
+	min-width: 0;
+	font-weight: 600;
+	font-size: 14px;
+	color: #1f2937;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.user-row.disabled .user-row-name {
+	color: #9ca3af;
+	text-decoration: line-through;
+}
+
+.user-row-meta {
+	margin-left: auto;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.badge {
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
+	padding: 0 8px;
+	border-radius: 10px;
+	font-size: 12px;
+	line-height: 1;
+	white-space: nowrap;
+}
+
+.badge-admin {
+	background: #eff6ff;
+	color: #2563eb;
+}
+
+.badge-user {
+	background: #f3f4f6;
+	color: #4b5563;
+}
+
+.badge-disabled {
+	background: #fef2f2;
+	color: #dc2626;
+}
+
+.badge-enabled {
+	background: #ecfdf5;
+	color: #059669;
+}
+
+.user-row .btn {
+	height: 28px;
+	padding: 0 10px;
+	font-size: 12px;
+}
+
+.user-row .btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
